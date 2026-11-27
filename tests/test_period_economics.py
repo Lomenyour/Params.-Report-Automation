@@ -114,6 +114,35 @@ class PeriodEconomicsTest(unittest.TestCase):
             else:d.loc[1,'hours']=d.loc[0,'hours']
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):calculate(d)
 
+    def test_millisecond_drift_removes_only_the_offset_and_keeps_excel_losses(self):
+        from result_export import DataSheetValues
+        clean = fixture()
+        expected = calculate(clean)
+        shifted = clean.copy()
+        shifted['date'] += pd.to_timedelta([1, 2, -1000, 1000], unit='ms')
+        result = calculate(shifted)
+        pd.testing.assert_frame_equal(result['row_losses'], expected['row_losses'])
+        book = DataSheetValues(pd.DataFrame(
+            [['Дата', 'Недовыработка', None], *[[stamp, None, None] for stamp in shifted.date]]
+        ), 0)
+        book.apply_economic_result(result, 'A')
+        self.assertEqual(book.values.iloc[1:, 0].tolist(), shifted.date.tolist())
+        np.testing.assert_allclose(book.values.iloc[1:, 2].astype(float),
+                                   expected['row_losses'].power_loss_mwh)
+
+    def test_reports_actual_interval_and_excel_rows_for_large_shift(self):
+        data = fixture().assign(period=2, excel_row=[100, 101, 102, 103])
+        data.loc[1:, 'date'] -= pd.Timedelta(minutes=1)
+        with self.assertRaisesRegex(ValueError, 'период 2.*строка 100.*строка 101.*00:29:00'):
+            calculate(data)
+        with self.assertRaisesRegex(ValueError, 'строка 100.*00:00:00.001.*строка 101.*00:28:59.999'):
+            original = data.date.copy()
+            original.iloc[0] += pd.Timedelta(milliseconds=1)
+            calculate(data.assign(date_original=original))
+        data['date'] = fixture().date + pd.Timedelta(minutes=3)
+        with self.assertRaisesRegex(ValueError, 'период 2.*00:03:00.*00:33:00.*00:30:00'):
+            calculate(data)
+
     def test_temperature_and_finite_input_checks_precede_regressions(self):
         for value in (-40.,50.,float('inf')):
             d=fixture();d.loc[1,'ambient_temperature']=value

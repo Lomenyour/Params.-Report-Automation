@@ -34,6 +34,7 @@ from RH_raschet import (
 )
 from VNA_full import run_vna
 from economics import calculate_economics, print_economics
+from time_axis import DateValidationError, book_date_location, normalize_half_hour_dates
 from data_assembly import (
     SensorMapping,
     apply_economic_columns,
@@ -962,6 +963,8 @@ class CalculationApp(tk.Tk):
                         f"Получасовых строк: {assembled.imported_rows}; "
                         f"совпадений по дате: {assembled.overlap_rows}."
                     )
+                    if assembled.normalized_book_dates:
+                        print(f'Приведено к ближайшему получасу с допуском до 1 с: {assembled.normalized_book_dates} меток основной книги.')
                     if assembled.source_diagnostics:
                         print(f"Отбор выгрузки: {assembled.source_diagnostics}")
                     if assembled.invalid_sensor_values:
@@ -1002,6 +1005,12 @@ class CalculationApp(tk.Tk):
                     source = book_setup.canonical(layout.values)
                     print('Готовые производные значения основной книги используются без замены формулами другой ГТУ.')
                 print(f'Проверка исходных данных без очистки: {book_setup.audit(source)}')
+                dates = source['date']
+                source['date'] = normalize_half_hour_dates(dates)
+                normalized_count = int((dates.notna() & dates.ne(source['date'])).sum())
+                if normalized_count:
+                    source['date_original'] = dates
+                    print(f'Приведено к ближайшему получасу с допуском до 1 с: {normalized_count} меток.')
                 rh_data = prepare_rh_data(source)
                 vna_data = prepare_vna_data(source)
 
@@ -1112,6 +1121,7 @@ class CalculationApp(tk.Tk):
                     nominal_hours=nominal_hours,
                     vna_data=vna_df,
                     delta_table=output_tables.get("delta"),
+                    date_location=book_date_location(file_path, book_setup.bindings['date']['column']),
                 )
                 print_economics(economics_result)
 
@@ -1201,6 +1211,8 @@ class CalculationApp(tk.Tk):
                 print("ВСЁ ГОТОВО: расчёт завершён.")
                 print("Проверьте результаты во вкладках. Затем сформируйте Excel и Word кнопками.")
 
+        except DateValidationError as error:
+            self.output_queue.put(("error", f"{error}\n"))
         except Exception:
             self.output_queue.put(("error", traceback.format_exc()))
         finally:
@@ -1625,7 +1637,8 @@ class CalculationApp(tk.Tk):
         self._update_input_controls()
         kind = result["kind"]
         if result["error"] is not None:
-            self._append_log(f"\nОшибка формирования {kind}:\n{result['traceback']}\n")
+            details = result.get("traceback", result["error"])
+            self._append_log(f"\nОшибка формирования {kind}:\n{details}\n")
             messagebox.showerror(f"Ошибка формирования {kind}", result["error"], parent=self)
             return
         path = result["path"].resolve()

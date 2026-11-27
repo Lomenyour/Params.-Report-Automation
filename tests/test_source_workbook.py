@@ -72,7 +72,7 @@ class SourceWorkbookTests(unittest.TestCase):
             self.prepare()
 
     def test_rejects_duplicate_unordered_and_internal_undated_rows(self):
-        for values, message in (([self.dates[0], self.dates[0], None], 'повторов'),
+        for values, message in (([self.dates[0], self.dates[0], None], 'строка 3.*строка 4'),
                                 ([self.dates[1], self.dates[0], None], 'возрастанию'),
                                 ([self.dates[0], None, self.dates[1]], 'без даты')):
             with self.subTest(values=values):
@@ -82,7 +82,17 @@ class SourceWorkbookTests(unittest.TestCase):
 
     def test_does_not_round_wrong_times_onto_valid_measurements(self):
         self.layout.values.loc[0, 'B'] = pd.Timestamp('2026-01-01 00:01')
-        with self.assertRaisesRegex(ValueError, 'получасовые'):
+        with self.assertRaisesRegex(ValueError, 'получасовые.*строка 3.*строка 4.*00:59:00'):
+            self.prepare()
+
+    def test_normalizes_only_the_matching_key_and_reports_collisions(self):
+        self.layout.values.loc[0, 'B'] = original = self.dates[0] - pd.Timedelta(seconds=1)
+        plan = self.prepare()
+        self.assertEqual(plan['normalized_book_dates'], 1)
+        self.assertEqual(plan['original_rows'], [3, 5])
+        self.assertEqual(self.layout.values.loc[0, 'B'], original)
+        self.layout.values.loc[1, 'B'] = self.dates[0] + pd.Timedelta(milliseconds=1)
+        with self.assertRaisesRegex(ValueError, 'Совпадение после округления.*строка 3.*строка 4.*00:00:00.001'):
             self.prepare()
 
     def test_rejects_all_ignored_and_service_overwrite(self):

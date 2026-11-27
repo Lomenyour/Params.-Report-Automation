@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from periods import LOW_POWER
+from time_axis import HALF_HOUR, normalize_half_hour_dates, require_half_hour_grid, require_unique_dates
 
 DT_HOURS = 0.5
 B_MIN, B_MAX = 150.0, 600.0
@@ -89,18 +90,17 @@ def _period_mask(data, number, row):
     return pd.to_datetime(data['date']).between(row.date_start, row.date_end).to_numpy()
 
 
-def _merge_vna(data, vna_data):
-    result = data.copy()
+def _merge_vna(result, vna_data, location):
     if 'vna' in result and pd.to_numeric(result.vna, errors='coerce').notna().any():
         return result
     if vna_data is None or 'vna' not in vna_data:
         result['vna'] = np.nan
         return result
     right = vna_data[['date', 'vna']].copy()
-    right['date'] = pd.to_datetime(right.date, errors='coerce')
-    if right.date.duplicated().any():
-        raise ValueError('Повторяющиеся даты в данных ВНА для экономики.')
-    result['date'] = pd.to_datetime(result.date, errors='coerce')
+    original = pd.to_datetime(right.date, errors='coerce')
+    right['date'] = normalize_half_hour_dates(original)
+    rows = vna_data['excel_row'].to_numpy() if 'excel_row' in vna_data else None
+    require_unique_dates(right.date, original, f'{location}, данные ВНА', rows)
     return result.drop(columns=['vna'], errors='ignore').merge(right, on='date', how='left', sort=False)
 
 
@@ -117,7 +117,7 @@ def _common_threshold(periods, key):
 def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                         electricity_price_rub_per_mwh, power_threshold=None,
                         vna_data=None, electricity_cost_rub_per_mwh=0.,
-                        delta_table=None, nominal_hours=None):
+                        delta_table=None, nominal_hours=None, *, date_location=None):
     """Своё окно режима/часы для каждого периода и каждого вида потерь.
 
     power_threshold/nominal_hours оставлены для совместимости вызывающего
@@ -126,12 +126,20 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     """
     from RH_raschet import build_power_distribution
 
-    combined = _merge_vna(data, vna_data)
-    combined['date'] = pd.to_datetime(combined['date'], errors='coerce')
-    if combined.date.isna().any():
+    location = date_location or 'Экономика'
+    original = pd.to_datetime(data['date'], errors='coerce')
+    if original.isna().any():
         raise ValueError('Для построчной экономики нужны корректные даты всех строк.')
-    if combined.date.duplicated().any():
-        raise ValueError('Для построчной экономики недопустимы повторяющиеся даты.')
+    combined = data.assign(date=normalize_half_hour_dates(original),
+                           date_original=data.get('date_original', original))
+    rows = data['excel_row'].to_numpy() if 'excel_row' in data else None
+    require_unique_dates(combined.date, original, location, rows)
+    combined = _merge_vna(combined, vna_data, location)
+    if not periods_df.empty:
+        periods_df = periods_df.assign(**{
+            column: normalize_half_hour_dates(pd.to_datetime(periods_df[column]))
+            for column in ('date_start', 'date_end')
+        })
     price = float(gas_price_rub_per_m3)
     electricity_price = float(electricity_price_rub_per_mwh)
     electricity_cost = float(electricity_cost_rub_per_mwh)
@@ -148,10 +156,11 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         dates = pd.DatetimeIndex(part.date)
         if len(dates) and ((dates < row.date_start) | (dates > row.date_end)).any():
             raise ValueError(f'Экономика: строки периода {number} выходят за его границы.')
+        rows = part['excel_row'].to_numpy() if 'excel_row' in part else None
+        require_half_hour_grid(part.date, f'{location}, период {number}', rows,
+                               original=part.date_original)
         gaps = np.diff(dates.as_unit('ns').asi8)
-        step_ns = int(pd.Timedelta(minutes=30).value)
-        if np.any(gaps % step_ns):
-            raise ValueError(f'Экономика: шаг дат периода {number} не кратен 30 минутам.')
+        step_ns = HALF_HOUR.value
         hours = _num(part, 'hours')
         finite_hours = hours[np.isfinite(hours)]
         if np.any(np.diff(finite_hours) <= 0):

@@ -18,6 +18,7 @@ from openpyxl.utils import get_column_letter
 from data_assembly import AssembledData
 from data_loader import _find_header_row
 from pressure_chart import PressureChartData, write_pressure_sheet
+from time_axis import normalize_half_hour_dates
 
 
 @dataclass
@@ -41,7 +42,7 @@ class DataSheetValues:
         from openpyxl.utils import column_index_from_string
         frame=self.values.iloc[self.header_row+1:].copy().astype(object)
         frame.columns=[get_column_letter(i+1) for i in range(len(frame.columns))]
-        dates=pd.to_datetime(frame[date_column],errors='coerce').dt.round('min')
+        dates=normalize_half_hour_dates(pd.to_datetime(frame[date_column],errors='coerce'))
         selected=frame.loc[dates.notna()].copy();positions=selected.index
         selected.index=pd.DatetimeIndex(dates.loc[dates.notna()])
         headers={get_column_letter(i+1):None if pd.isna(value) else str(value)

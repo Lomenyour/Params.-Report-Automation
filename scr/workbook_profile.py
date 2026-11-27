@@ -26,6 +26,7 @@ from unit_conversions import canonical_unit, unit_factor, unit_info, unit_conver
 from workbook_formulas import FormulaParser, FormulaEvaluator, node_id, references, data_reference_columns
 from workbook_corrections import CORRECTION_ROLES, correction_role
 from workbook_model import compile_model, calculation_scope
+from time_axis import book_date_location, normalize_half_hour_dates, require_unique_dates
 
 MARKER = 'GTU_WORKBOOK_PROFILE_V1'
 PROFILE_SHEET = 'Профиль расчёта'
@@ -383,8 +384,8 @@ class BookSetup:
     def audit(self,source):
         dates=pd.to_datetime(source['date'],errors='coerce')
         valid=dates.dropna()
-        if valid.duplicated().any():
-            raise ValueError('На листе «Данные» повторяются временные метки.')
+        location=book_date_location(self.stamp[0] if self.stamp else None, self.bindings['date']['column'])
+        require_unique_dates(normalize_half_hour_dates(dates), dates, location, source['excel_row'].to_numpy())
         from periods import LOW_POWER
         working=pd.to_numeric(source['power'],errors='coerce')>LOW_POWER
         summary={'датированных строк':int(valid.size),'недатированных строк':int(dates.isna().sum()),

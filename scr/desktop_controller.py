@@ -32,6 +32,7 @@ from compressor_degradation_chart import (
 )
 from compressor_preview import render_compressor_preview
 from pressure_probe import pressure_probe_payload
+from time_axis import DateValidationError
 
 
 # Это те же code objects, что и у проверенного сценария. Меняется только
@@ -868,6 +869,8 @@ class DesktopController(QObject):
                 station_id=station_id, unit=unit, repository=self.station_repository,
                 log=lambda text: self.output_queue.put(('log', text)))
             result['warnings'] = response.get('warnings', [])
+        except DateValidationError as error:
+            result['error'] = str(error)
         except Exception as error:
             result.update(error=str(error), traceback=traceback.format_exc())
         finally:

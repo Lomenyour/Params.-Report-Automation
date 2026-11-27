@@ -22,6 +22,9 @@ from station_profiles import (
     StationRepository, get_station_repository, resolve_station,
     sensor_target_columns, unit_number,
 )
+from time_axis import (
+    book_date_location, normalize_half_hour_dates, require_half_hour_grid, require_unique_dates,
+)
 SERVICE_FIELDS = {"date", "time", "milliseconds"}
 
 
@@ -49,6 +52,7 @@ class AssembledData:
     undated_rows: pd.DataFrame | None = None  # Сохраняются при экспорте, в расчёт не входят.
     source_diagnostics: dict | None = None
     changed_dates: pd.DatetimeIndex | None = None
+    normalized_book_dates: int = 0
 
     def as_headered_frame(self) -> pd.DataFrame:
         result = self.values.reset_index(drop=True).copy()
@@ -333,50 +337,39 @@ def source_mapping_info(
 def _read_template(path: str | Path, book_setup=None) -> tuple[pd.DataFrame, dict[str, str | None], pd.DataFrame]:
     if book_setup is not None:
         from workbook_profile import read_layout
-        layout=read_layout(path)
-        data=layout.values.copy()
-        headers=book_setup.import_headers(layout.headers)
-        date_column=book_setup.bindings['date']['column']
-        dates=pd.to_datetime(data[date_column],errors='coerce')
-        undated=data.loc[dates.isna()].copy()
-        rounded=dates.dt.round('min')
-        if ((dates-rounded).abs()>pd.Timedelta(seconds=1)).any():
-            raise ValueError('В основной книге время смещено от целой минуты больше чем на секунду.')
-        data=data.loc[dates.notna()].copy()
-        data.index=pd.DatetimeIndex(rounded.loc[dates.notna()],name='timestamp')
-        if data.index.has_duplicates: raise ValueError('В основной книге повторяются даты.')
-        data[date_column]=data.index
-        return data.sort_index(),headers,undated
-    with pd.ExcelFile(path, engine="calamine") as workbook:
-        if not workbook.sheet_names or workbook.sheet_names[0] != "Данные":
-            raise ValueError("Первый лист расчётной книги должен называться «Данные».")
-        raw = workbook.parse("Данные", header=None)
-    headed = [index for index, value in enumerate(raw.iloc[0]) if pd.notna(value)]
-    if not headed:
-        raise ValueError("На листе «Данные» нет заголовков колонок.")
-    headers = {
-        get_column_letter(index + 1): None if pd.isna(value) else str(value)
-        for index, value in enumerate(raw.iloc[0])
-    }
-    data = raw.iloc[1:].copy().astype(object)
-    data.columns = list(headers)
-    dates = pd.to_datetime(data["B"], errors="coerce")
+        layout = read_layout(path)
+        data = layout.values
+        headers = book_setup.import_headers(layout.headers)
+        date_column = book_setup.bindings['date']['column']
+        first_row = layout.header_row + 2
+    else:
+        with pd.ExcelFile(path, engine="calamine") as workbook:
+            if not workbook.sheet_names or workbook.sheet_names[0] != "Данные":
+                raise ValueError("Первый лист расчётной книги должен называться «Данные».")
+            raw = workbook.parse("Данные", header=None)
+        if not raw.iloc[0].notna().any():
+            raise ValueError("На листе «Данные» нет заголовков колонок.")
+        headers = {
+            get_column_letter(index + 1): None if pd.isna(value) else str(value)
+            for index, value in enumerate(raw.iloc[0])
+        }
+        data = raw.iloc[1:].reset_index(drop=True).astype(object)
+        data.columns = list(headers)
+        date_column = 'B'
+        first_row = 2
+    dates = pd.to_datetime(data[date_column], errors="coerce")
     undated_rows = data.loc[dates.isna()].copy()
-    rounded = dates.dt.round("min")
-    excessive_shift = dates.notna() & (
-        (dates - rounded).abs() > pd.Timedelta(seconds=1)
-    )
-    if excessive_shift.any():
-        raise ValueError(
-            "В расчётной книге найдены даты со смещением больше секунды "
-            "от целой минуты; автоматическое совмещение небезопасно."
-        )
-    dates = rounded
-    data = data.loc[dates.notna()].copy()
-    data.index = pd.DatetimeIndex(dates.loc[dates.notna()], name="timestamp")
-    if data.index.has_duplicates:
-        raise ValueError("В расчётной книге повторяются даты на листе «Данные».")
-    data["B"] = data.index
+    dates = dates.dropna()
+    normalized = normalize_half_hour_dates(dates)
+    location = book_date_location(path, date_column)
+    require_unique_dates(normalized, dates, location, dates.index.to_numpy() + first_row)
+    ordered = normalized.sort_values(kind='stable')
+    require_half_hour_grid(ordered, location, ordered.index.to_numpy() + first_row,
+                           original=dates.loc[ordered.index])
+    data = data.loc[dates.index].copy()
+    data.index = pd.DatetimeIndex(normalized, name="timestamp")
+    data[date_column] = data.index
+    data.attrs['normalized_book_dates'] = int(dates.ne(normalized).sum())
     return data.sort_index(), headers, undated_rows
 
 
@@ -467,6 +460,7 @@ def assemble_sensor_data(
         source_diagnostics={**source_selection_info(source_path, source_sheet),
                             'ignored_channels':[item.source for item in mappings if item.status=='ignored']},
         changed_dates=raw.index.copy(),
+        normalized_book_dates=template.attrs.get('normalized_book_dates', 0),
     )
 
 
@@ -670,7 +664,7 @@ def apply_economic_columns(data: AssembledData, economics_result: dict) -> None:
     if records is None or records.empty:
         return
     losses = records.copy()
-    losses["date"] = pd.to_datetime(losses["date"]).dt.round("min")
+    losses["date"] = normalize_half_hour_dates(pd.to_datetime(losses["date"]))
     if losses["date"].duplicated().any():
         raise ValueError("Экономический расчёт вернул повторяющиеся даты.")
     losses = losses.set_index("date").sort_index()

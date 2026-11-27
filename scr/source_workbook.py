@@ -17,6 +17,7 @@ import pandas as pd
 from openpyxl.utils import column_index_from_string
 
 from data_assembly import assemble_sensor_data
+from time_axis import book_date_location, normalize_half_hour_dates, require_half_hour_grid, require_unique_dates
 from workbook_profile import read_layout
 
 
@@ -58,16 +59,16 @@ def prepare_source_update(book, source, sheet, mappings, *, setup, station_id, u
         raise ValueError('На первом листе «Данные» нет датированных строк для продления.')
     if valid.dt.tz is not None:
         raise ValueError('Время книги должно быть локальным, без часового пояса, как в выгрузке.')
-    rounded = valid.dt.round('min')
-    if ((valid - rounded).abs() > pd.Timedelta(seconds=1)).any():
-        raise ValueError('Время основной книги смещено от целой минуты больше чем на секунду.')
-    if rounded.duplicated().any() or not rounded.is_monotonic_increasing:
-        raise ValueError('Даты основной книги должны идти по возрастанию без повторов.')
+    rounded = normalize_half_hour_dates(valid)
+    location = book_date_location(book, date_column)
+    excel_rows = valid.index.to_numpy() + layout.header_row + 2
+    require_unique_dates(rounded, valid, location, excel_rows)
+    if not rounded.is_monotonic_increasing:
+        raise ValueError('Даты основной книги должны идти по возрастанию.')
     first, last = int(valid.index[0]), int(valid.index[-1])
     if len(valid) != last - first + 1:
         raise ValueError('Внутри данных есть строки без даты. Уточните их перед продлением книги.')
-    if ((rounded.dt.minute % 30 != 0) | (rounded.dt.second != 0)).any():
-        raise ValueError('Исходная книга должна содержать получасовые метки :00 и :30.')
+    require_half_hour_grid(rounded, location, excel_rows, original=valid)
     assembled = assemble_sensor_data(book, source, sheet, mappings, station_id=station_id,
                                     unit=unit, repository=repository, book_setup=setup)
     original = list(pd.DatetimeIndex(rounded))
@@ -129,6 +130,7 @@ def prepare_source_update(book, source, sheet, mappings, *, setup, station_id, u
                     if row.get('kind') == 'measured' and column not in columns
                     and column_index_from_string(column) not in carry],
                 invalid_sensor_values=assembled.invalid_sensor_values,
+                normalized_book_dates=int(valid.ne(rounded).sum()),
                 diagnostics=assembled.source_diagnostics)
 
 
@@ -140,6 +142,9 @@ def save_source_workbook(book, source, sheet, mappings, destination, *, setup, s
                                  station_id=station_id, unit=unit, repository=repository)
     log(f"Получасовых строк: {plan['imported_rows']}; совпало дат: {plan['overlap_rows']}; "
         f"новых строк: {plan['added_rows']}. Часовой пояс не преобразуется.\n")
+    if plan['normalized_book_dates']:
+        log(f"Для совмещения приведено к ближайшему получасу с допуском до 1 с: "
+            f"{plan['normalized_book_dates']} меток основной книги.\n")
     diagnostics = plan.get('diagnostics') or {}
     log(f"Пропущено строк выгрузки: {diagnostics.get('skipped_rows', 0)}, "
         f"из них без распознанной даты: {diagnostics.get('invalid_dates', 0)}.\n")

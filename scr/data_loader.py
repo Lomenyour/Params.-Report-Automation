@@ -262,6 +262,8 @@ def prepare_rh_data(source: pd.DataFrame) -> pd.DataFrame:
     result["date"] = pd.to_datetime(result["date"], errors="coerce")
     for column in result.columns[1:]:
         result[column] = pd.to_numeric(result[column], errors="coerce")
+    if "date_original" in source:
+        result["date_original"] = source["date_original"]
     return result.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
 
 

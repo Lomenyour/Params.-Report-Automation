@@ -9,11 +9,58 @@ from pathlib import Path
 import re
 import tempfile
 
+import pandas as pd
+
+
+PERIOD_EVENT_PRESETS = ("Замена СФ", "On-line промывка", "Замена ФТО")
+
 
 @dataclass(frozen=True)
 class ChartEvent:
     date: datetime
     label: str
+
+
+@dataclass(frozen=True)
+class PeriodEvent:
+    before_period: int
+    label: str
+
+
+def period_event_slots(periods):
+    if periods is None or periods.empty:
+        return {}
+    numbers = periods.sort_values("date_start", kind="stable")["period"].astype(int).tolist()
+    return {numbers[0]: f"Перед периодом {numbers[0]}", **{
+        right: f"Между периодами {left} и {right}" for left, right in zip(numbers, numbers[1:])
+    }}
+
+
+def position_period_events(events, periods, left_edge, displayed_periods=None):
+    """Return the label centers as times and fractions up the plot."""
+    if not events or periods is None or periods.empty:
+        return []
+    ordered = list(periods.sort_values("date_start", kind="stable").itertuples(index=False))
+    displayed = ({row.period: row for row in displayed_periods.itertuples(index=False)}
+                 if displayed_periods is not None else {})
+    grouped = {}
+    for event in events:
+        grouped.setdefault(event.before_period, []).append(event.label)
+    result = []
+    for index, period in enumerate(ordered):
+        labels = grouped.get(period.period, ())
+        if not labels:
+            continue
+        right = pd.Timestamp(displayed.get(period.period, period).date_start)
+        left = pd.Timestamp(left_edge)
+        if index:
+            previous = ordered[index - 1]
+            left = pd.Timestamp(displayed.get(previous.period, previous).date_end)
+        center = left + (right - left) / 2
+        step = min(.23, .66 / max(1, len(labels) - 1))
+        for position, label in enumerate(labels):
+            result.append((center, .5 + ((len(labels) - 1) / 2 - position) * step, label))
+    return result
 
 
 def parse_chart_events(text: str) -> tuple[ChartEvent, ...]:

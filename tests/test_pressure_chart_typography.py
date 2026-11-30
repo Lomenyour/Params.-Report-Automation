@@ -8,9 +8,10 @@ from zipfile import ZipFile
 
 import pandas as pd
 from openpyxl import Workbook
+from openpyxl.utils.datetime import to_excel
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scr"))
-from chart_events import ChartEvent
+from chart_events import ChartEvent, PeriodEvent, period_event_slots
 from pressure_chart import PressureChartData, write_pressure_sheet
 
 NS = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
@@ -76,6 +77,41 @@ class PressureChartTypographyTest(unittest.TestCase):
         self.assertEqual(new['Перепад ФСО, Па'],'#17BECF')
         pd.testing.assert_frame_equal(values,before)
         plt.close(previous);plt.close(updated)
+
+    def test_period_events_use_visible_gap_centers_and_native_vertical_labels(self):
+        dates = pd.to_datetime(['2026-01-10', '2026-01-20', '2026-02-01', '2026-02-10'])
+        periods = pd.DataFrame({
+            'period': [1, 3], 'date_start': dates[[0, 2]], 'date_end': dates[[1, 3]],
+        })
+        self.assertEqual(period_event_slots(periods), {
+            1: 'Перед периодом 1', 3: 'Между периодами 1 и 3',
+        })
+        boundaries = pd.DataFrame({
+            'Период': ['1 нач', '1 кон', '3 нач', '3 кон'],
+            'дата': pd.to_datetime(['2026-01-12', '2026-01-18', '2026-02-03', '2026-02-10']),
+        })
+        values = pd.DataFrame({'date': dates, 'fso': [100, 110, 80, 85]})
+        chart_data = PressureChartData(values, periods, boundaries, period_events=(
+            PeriodEvent(1, 'Замена СФ'), PeriodEvent(3, 'Своё событие'),
+        ))
+        book = Workbook(write_only=True)
+        headers = ['Дата', 'ФСО, Па']
+        book.create_sheet('Данные').append(headers)
+        write_pressure_sheet(book, headers, 0, len(values) + 1, chart_data)
+        buffer = io.BytesIO()
+        book.save(buffer)
+        with ZipFile(buffer) as archive:
+            chart = ET.fromstring(archive.read('xl/charts/chart1.xml'))
+        events = [series for series in chart.findall('.//c:ser', NS)
+                  if series.findtext('c:tx/c:v', namespaces=NS).startswith('Событие между периодами')]
+        self.assertEqual(len(events), 2)
+        for series, day, text in zip(events, [9, 26], ['Замена СФ', 'Своё событие']):
+            self.assertEqual(float(series.findtext('c:xVal/c:numRef/c:numCache/c:pt/c:v', namespaces=NS)),
+                             to_excel(pd.Timestamp(2026, 1, day).to_pydatetime()))
+            self.assertEqual(float(series.findtext('c:yVal/c:numRef/c:numCache/c:pt/c:v', namespaces=NS)), 250)
+            self.assertEqual(series.findtext('c:dLbls/c:dLbl/c:tx/c:rich/a:p/a:r/a:t', namespaces=NS), text)
+            self.assertEqual(series.find('c:dLbls/c:dLbl/c:tx/c:rich/a:bodyPr', NS).get('rot'), '-5400000')
+            self.assertEqual(series.find('c:dLbls/c:spPr/a:ln/a:solidFill/a:srgbClr', NS).get('val'), '000000')
 
     def test_axes_are_16pt_and_parameter_labels_10pt_with_small_subscripts(self):
         with ZipFile(self.build()) as archive:

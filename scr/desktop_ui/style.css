@@ -286,6 +286,8 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-figure { display: block; width: 100%; height: auto; user-select: none; }
 #desktop .gtu-pressure-head { display:grid; grid-template-columns:minmax(0,1fr) auto; }
 #desktop .gtu-pressure-probe { position:absolute; cursor:crosshair; touch-action:none; user-select:none; }
+#desktop .gtu-period-event-overlay { position:absolute; inset:0; pointer-events:none; }
+#desktop .gtu-period-event-mark { position:absolute; transform:translate(-50%,-50%) rotate(-90deg); white-space:nowrap; padding:2px 5px; border:1px solid #000; background:#fff; color:#000; font:12px "Times New Roman",serif; }
 #desktop .gtu-pressure-probe:focus-visible { outline:2px solid #2563eb; outline-offset:3px; }
 #desktop .gtu-probe-line { position:absolute; top:0; bottom:0; border-left:2px dashed #111827; pointer-events:none; }
 #desktop .gtu-probe-handle { position:absolute; top:-5px; left:-6px; width:10px; height:10px; border-radius:50%; background:#111827; box-shadow:0 0 0 2px white; }
@@ -365,6 +367,14 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 #desktop .gtu-dialog-actions { flex-shrink: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 #desktop .gtu-dialog p { line-height: 1.6; }
+#desktop .gtu-dialog[data-kind="periodEvents"] { width:min(460px,100%); }
+#desktop .gtu-period-event-form, #desktop .gtu-period-event-form label { display:grid; gap:6px; }
+#desktop .gtu-period-event-form { gap:12px; }
+#desktop .gtu-period-event-form label[hidden] { display:none; }
+#desktop .gtu-period-event-form button { justify-self:end; }
+#desktop .gtu-period-event-list { list-style:none; padding:0; margin:0; }
+#desktop .gtu-period-event-list li { display:flex; justify-content:space-between; gap:12px; align-items:center; padding:8px 0; border-bottom:1px solid var(--gtu-border); }
+#desktop .gtu-period-event-list strong, #desktop .gtu-period-event-list small { display:block; overflow-wrap:anywhere; }
 #desktop .gtu-passport-notes { margin: 0 0 12px; padding-left: 18px; list-style: disc; line-height: 1.5; }
 #desktop .gtu-passport-notes li { margin: 0; padding-left: 2px; }
 #desktop .gtu-passport-notes li::marker { font-weight: 700; }

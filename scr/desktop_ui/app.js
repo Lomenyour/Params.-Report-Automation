@@ -28,6 +28,23 @@
   let backend = null, model = null, selected = 'pressure', dialogPayload = null;
   let pressureProbeX = null;
 
+  function paintPeriodEvents() {
+    const state = model?.pressureEvents;
+    const button = panel.querySelector('[data-action="periodEvents"]');
+    if (button) {
+      button.textContent = `+ Событие (${state?.count || 0})`;
+      button.disabled = !state?.available || model.running || model.exporting;
+    }
+    const overlay = panel.querySelector('.gtu-period-event-overlay');
+    if (!overlay) return;
+    overlay.replaceChildren(...(state?.marks || []).map(item => {
+      const label = element('span', 'gtu-period-event-mark', item.text);
+      label.style.left = `${item.x*100}%`;
+      label.style.top = `${item.y*100}%`;
+      return label;
+    }));
+  }
+
   function initializePressureProbe(stage, readoutHost, probe) {
     if (!probe?.points?.length) return;
     const points = probe.points;
@@ -44,7 +61,8 @@
     area.setAttribute('aria-valuemin', '0');
     area.setAttribute('aria-valuemax', String(points.length-1));
     area.title = 'Щелчок или перетаскивание — выбрать дату; ←/→ — соседняя запись';
-    area.append(line); stage.append(area); readoutHost.append(readout);
+    area.append(line, element('div', 'gtu-period-event-overlay')); stage.append(area); readoutHost.append(readout);
+    paintPeriodEvents();
     const format = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:3});
     const number = (value, unit) => Number.isFinite(value) ? `${format.format(value)} ${unit}` : 'нет данных';
     let index = 0, dragging = null;
@@ -352,6 +370,13 @@
       reset.type = 'button'; reset.setAttribute('aria-label', 'Вернуть масштаб по ширине');
       const label = element('span', 'gtu-caption');
       controls.append(label, reset); heading.append(controls);
+      if (selected === 'pressure') {
+        const events = element('button', 'gtu-action', '+ Событие (0)');
+        events.type = 'button';
+        events.dataset.action = 'periodEvents';
+        controls.prepend(events);
+        paintPeriodEvents();
+      }
       const stage = element('div', 'gtu-figure-stage');
       const image = element('img', 'gtu-figure');
       image.alt = titles[selected]; image.draggable = false;
@@ -429,20 +454,73 @@
     byId('workspace-subtitle').textContent = model.filename || 'Графики, таблицы и отчёты';
     if (selected !== model.tab) { rememberScroll(); selected = model.tab; renderView(false); }
     else if (!views[selected]) emptyState();
+    paintPeriodEvents();
     GtuChoiceField.sync(root);
   }
   function closeDialogLocally() {
+    const returnToEvents = dialogPayload?.kind === 'periodEvents';
     GtuChoiceField.close();
     layer.hidden = true; layer.replaceChildren(); layer.classList.remove('periods');
     root.querySelector('.gtu-settings').inert = false;
     root.querySelector('main').inert = false;
     dialogPayload = null;
+    if (returnToEvents) panel.querySelector('[data-action="periodEvents"]')?.focus();
   }
+
+  function periodEventForm(payload, body) {
+    const form = element('form', 'gtu-period-event-form');
+    const template = element('select', 'gtu-field');
+    const custom = element('input', 'gtu-field');
+    const slot = element('select', 'gtu-field');
+    function field(title, control) {
+      const label = element('label', '', title);
+      label.append(control);
+      return label;
+    }
+    payload.presets.forEach(text => template.add(new Option(text, text)));
+    template.add(new Option('Свой текст', ''));
+    payload.slots.forEach(item => slot.add(new Option(item.text, item.key)));
+    const customField = field('Текст события', custom);
+    customField.hidden = true;
+    custom.required = true;
+    custom.disabled = true;
+    template.onchange = () => {
+      customField.hidden = Boolean(template.value);
+      custom.disabled = customField.hidden;
+      if (!custom.disabled) custom.focus();
+    };
+    const add = element('button', 'gtu-action gtu-primary', 'Добавить');
+    add.type = 'submit';
+    form.append(field('Событие', template), customField, field('Положение на диаграмме', slot), add);
+    form.onsubmit = event => {
+      event.preventDefault();
+      const text = (template.value || custom.value).trim();
+      if (!text) { custom.focus(); return; }
+      send('dialog', {action:'add', slot:Number(slot.value), text});
+    };
+    const list = element('ul', 'gtu-period-event-list');
+    payload.events.forEach((event, index) => {
+      const item = element('li');
+      const detail = element('div');
+      detail.append(element('strong', '', event.text), element('small', 'gtu-caption', event.place));
+      const remove = element('button', 'gtu-action', 'Удалить');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `Удалить событие «${event.text}»`);
+      remove.onclick = () => send('dialog', {action:'remove', index});
+      item.append(detail, remove);
+      list.append(item);
+    });
+    body.append(form, element('h4', '', `Добавленные события (${payload.events.length})`),
+      payload.events.length ? list : element('p', 'gtu-caption', 'Событий пока нет.'));
+    return () => form.requestSubmit();
+  }
+
   function showDialog(payload) {
     GtuChoiceField.close();
     if (!payload) { closeDialogLocally(); return; }
     dialogPayload = payload;
     const periods = payload.kind === 'periods';
+    const periodEvents = payload.kind === 'periodEvents';
     layer.classList.toggle('periods', periods);
     root.querySelector('.gtu-settings').inert = !periods;
     root.querySelector('main').inert = !periods;
@@ -471,20 +549,23 @@
     const description = element(gasPassport ? 'li' : 'p');
     description.textContent = periods ? 'Проверьте автоматическую разбивку. Одна строка — один период: дата начала; дата конца. График остаётся доступен.' : payload.kind === 'events' ? 'Каждая строка: дата; подпись события. Например: 01.05.2026; Замена ВЛО. Можно указать время.' : payload.kind === 'gasPassport' ? 'Значения относятся к указанным ТЭЦ и ГТ. Допустимы точка и запятая. Состав — молярные доли 0..1; пустые компоненты не сохраняются.' : 'Проверьте каналы, колонки листа «Данные» и коэффициенты перевода единиц. Колонку можно ввести вручную по букве.';
     const introduction = gasPassport ? element('ul', 'gtu-passport-notes gtu-caption') : body;
-    introduction.append(description);
+    if (!periodEvents) introduction.append(description);
     if (gasPassport) body.append(introduction);
     if (payload.note) introduction.append(element(gasPassport ? 'li' : 'p','gtu-caption',payload.note));
     if (payload.kind === 'corrections') {
       description.textContent = '63 коэффициента выбранной ГТ. Точка, запятая и запись 1,23E-5 допустимы. Можно вставить диапазон значений из Excel начиная с выбранного поля.';
     }
     let editor = null;
+    let addPeriodEvent = null;
     const mappingInputs = [];
     const gasInputs = [];
     const gasEntries = [];
     const coefficientInputs = [];
     const bookInputs = [];
     const bookRows=()=>bookInputs.map(item=>({column:item.data.column,role:payload.roles.find(role=>role.label===item.role.value)?.value||'',unit:item.unit.value,kind:({'Расчётный':'computed','Измеренный':'measured','Служебный':'service'})[item.kind.value],recipe:item.data.recipe}));
-    if (payload.kind === 'bookMapping') {
+    if (periodEvents) {
+      addPeriodEvent = periodEventForm(payload, body);
+    } else if (payload.kind === 'bookMapping') {
       description.textContent='Проверьте сохранённый маппинг ТЭЦ/ГТ. Измеренные столбцы принимают данные датчиков, расчётные вычисляются по формулам, служебные содержат дату и наработку.';
       const toolbar=element('div','gtu-book-toolbar'), formulasButton=element('button','gtu-action','Показать расчётные формулы');
       formulasButton.type='button';formulasButton.dataset.bookFormulas='';formulasButton.setAttribute('aria-expanded','false');
@@ -748,7 +829,7 @@
     if (payload.kind === 'events') {
       const clear = element('button', 'gtu-action', 'Очистить'); clear.type = 'button'; clear.style.marginRight = 'auto'; clear.onclick = () => { editor.value = ''; editor.focus(); }; actions.append(clear);
     }
-    const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
+    const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : periodEvents || payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
     cancel.onclick = () => send('dialog', {action: periods ? 'auto' : 'cancel'});
     const accept = element('button', 'gtu-action gtu-primary', periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
     accept.onclick = () => { if (mappingInputs.some(({factor}) => !factor.reportValidity())) return;
@@ -759,14 +840,15 @@
       const result={action: periods ? 'manual' : 'accept', text: editor?.value || '', rows: mappingInputs.map(({target, factor, sourceUnit, targetUnit, offset}) => ({target:target.value, factor:factor.value,source_unit:sourceUnit.value,target_unit:targetUnit.value,offset})), values:Object.fromEntries([...gasInputs,...coefficientInputs].map(({key, input}) => [key, input.value]))};
       if(payload.kind==='bookMapping')result.rows=bookRows();
       if(payload.kind==='gasPassport') result.entries=gasEntries.map(item=>({valid_from:item.from.value,valid_until:item.until.value,values:Object.fromEntries(item.fields.map(({key,input})=>[key,input.value]))})); send('dialog',result); };
-    if(payload.kind==='bookCorrections')actions.append(cancel);else actions.append(cancel,accept);
+    if(periodEvents || payload.kind==='bookCorrections')actions.append(cancel);else actions.append(cancel,accept);
     dialog.append(header, body, actions); layer.replaceChildren(dialog); layer.hidden = false;
-    requestAnimationFrame(() => (editor || dialog.querySelector('input') || (payload.kind==='bookCorrections'?cancel:accept)).focus());
+    requestAnimationFrame(() => (periodEvents ? dialog.querySelector('select') : editor || dialog.querySelector('input') || (payload.kind==='bookCorrections'?cancel:accept)).focus());
     dialog.onkeydown = event => {
       if (event.key === 'Escape') { event.preventDefault(); cancel.click(); }
-      if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); accept.click(); }
+      if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); if (periodEvents) addPeriodEvent(); else accept.click(); }
       if (!periods && event.key === 'Tab') {
-        const controls = [...dialog.querySelectorAll('input, textarea, button')];
+        const controls = [...dialog.querySelectorAll(periodEvents ? 'input, select, button' : 'input, textarea, button')]
+          .filter(node => !node.disabled && node.getClientRects().length);
         const first = controls[0], last = controls[controls.length - 1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }

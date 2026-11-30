@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import inspect
 import io
 import json
@@ -15,10 +16,12 @@ import types
 from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.dates import date2num, num2date
 
 import app as workflow
 import chart_events_ui as events_ui
-from chart_events import format_chart_events
+from chart_events import (PERIOD_EVENT_PRESETS, PeriodEvent, format_chart_events,
+                          period_event_slots, position_period_events)
 from station_profiles import sensor_target_columns, unit_number
 from ui_theme import RESULT_TABS
 from gas_passport_ui import passport_fields, passport_from_fields, history_rows, history_from_rows
@@ -159,6 +162,45 @@ class Dialog:
         self.controller.dialog = None
         self.controller.dialog_changed.emit("null")
         self.loop.quit()
+
+
+class PeriodEventsDialog(Dialog):
+    def __init__(self, controller):
+        super().__init__(controller, {"kind": "periodEvents", "title": "События на перепадах"})
+        chart = controller.last_result.pressure_chart
+        self.slots = period_event_slots(chart.periods)
+        self.payload.update(presets=PERIOD_EVENT_PRESETS, slots=[
+            {"key": number, "text": title} for number, title in self.slots.items()
+        ])
+
+    def refresh(self):
+        events = getattr(self.controller.last_result.pressure_chart, "period_events", ())
+        self.payload["events"] = [
+            {"text": event.label, "place": self.slots[event.before_period]} for event in events
+        ]
+        self.controller.dialog_changed.emit(json.dumps(self.payload, ensure_ascii=False))
+
+    def accept(self, payload):
+        controller = self.controller
+        snapshot = controller.last_result
+        chart = snapshot.pressure_chart
+        events = getattr(chart, "period_events", ())
+        action = payload.get("action")
+        if action == "add":
+            slot, text = payload.get("slot"), payload.get("text")
+            if type(slot) is not int or slot not in self.slots or not isinstance(text, str) or not text.strip():
+                return
+            events += (PeriodEvent(slot, text.strip()),)
+        elif action == "remove":
+            index = payload.get("index")
+            if type(index) is not int or not 0 <= index < len(events):
+                return
+            events = events[:index] + events[index + 1:]
+        else:
+            return
+        controller.last_result = replace(snapshot, pressure_chart=replace(chart, period_events=events))
+        controller.publish_state()
+        self.refresh()
 
 
 class MappingDialog(Dialog):
@@ -419,7 +461,30 @@ class DesktopController(QObject):
             "tariffsDisabled": any(entry.attributes.get("state") == "disabled" for entry in self.tariff_entries),
             "running": self.calculation_running, "exporting": self.export_running,
             "hasResult": self.last_result is not None,
+            "pressureEvents": self._pressure_events_state(),
         }
+
+    def _pressure_events_state(self):
+        chart = self.last_result.pressure_chart if self.last_result is not None else None
+        view = self.views.get("pressure", {})
+        probe = view.get("probe")
+        if chart is None or chart.periods is None or chart.periods.empty or probe is None:
+            return {"available": False, "count": 0, "marks": []}
+        events = getattr(chart, "period_events", ())
+        lower, upper = probe["x_min"], probe["x_max"]
+        left_edge = num2date(lower).replace(tzinfo=None)
+        marks = [
+            {"x": float((date2num(moment.to_datetime64()) - lower) / (upper - lower)),
+             "y": 1 - level, "text": label}
+            for moment, level, label in position_period_events(events, chart.periods, left_edge)
+        ]
+        return {"available": True, "count": len(events), "marks": marks}
+
+    def open_period_events(self):
+        if self.calculation_running or self.export_running or not self._pressure_events_state()["available"]:
+            return
+        self.dialog = PeriodEventsDialog(self)
+        self.dialog.refresh()
 
     def after(self, milliseconds, callback):
         timer = QTimer(self)
@@ -753,6 +818,9 @@ class DesktopController(QObject):
             return
         if name == 'compressorAlgorithm':
             self.select_compressor_algorithm(payload.get('algorithm'))
+            return
+        if name == "periodEvents":
+            self.open_period_events()
             return
         actions = {"file": self.choose_file, "raw": self.choose_raw_file,
                    "bookMapping": self.review_book_mapping,

@@ -26,7 +26,7 @@ from openpyxl.utils.datetime import to_excel
 from openpyxl.worksheet.worksheet import Worksheet
 
 from data_loader import SHORT_NAMES, _map_headers, available_pressure_channels
-from chart_events import ChartEvent
+from chart_events import ChartEvent, PeriodEvent, position_period_events
 from chart_text import FONT_SIZE, LABEL_SIZE, RichDataLabel, rich_text
 from degradation_chart import (
     add_degradation_chart,
@@ -71,6 +71,7 @@ class PressureChartData:
     compressor_algorithm: int = 1
     vna_top10_algorithms: dict[int, list[pd.DataFrame]] | None = None
     compressor_pair_ranks_by_algorithm: dict[int, dict[int, int]] | None = None
+    period_events: tuple[PeriodEvent, ...] = ()
 
 
 def _number(frame, key):
@@ -162,11 +163,11 @@ def _point_series(sheet, key, title, color, frame, index):
     return series
 
 
-def _period_series(sheet, row, points, title, label=False, arrow=False, vertical=False):
+def _period_series(sheet, row, points, title, label=False, arrow=False, vertical=False, series_title=None):
     count = len(points)
     x = Reference(sheet, min_col=PERIOD_HELPER_COLUMN, min_row=row, max_row=row + count - 1)
     y = Reference(sheet, min_col=PERIOD_HELPER_COLUMN + 1, min_row=row, max_row=row + count - 1)
-    series = Series(y, x, title=title)
+    series = Series(y, x, title=title if series_title is None else series_title)
     series.xVal.numRef.numCache = _cache([point[0] for point in points], dates=True)
     series.yVal.numRef.numCache = _cache([point[1] for point in points])
     series.marker.symbol = "none"
@@ -489,6 +490,11 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
         title = " / ".join(labels)
         add_helper([(moment, 0.0), (moment, pressure_max)], f"Событие: {title}")
         add_helper([(moment, pressure_max * 0.52)], title, label=True, vertical=True)
+    for moment, level, label in position_period_events(
+        getattr(source, "period_events", ()), periods, lower, display_periods,
+    ):
+        add_helper([(moment, pressure_max * level)], label, label=True, vertical=True,
+                   series_title=f"Событие между периодами · {label}")
     chart.legend.legendEntry = [LegendEntry(idx=index, delete=True) for index in hide_legend]
 
     if "power_n" in series_keys:

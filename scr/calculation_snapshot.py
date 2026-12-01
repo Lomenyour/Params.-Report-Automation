@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from numbers import Integral
 from typing import Any, TYPE_CHECKING
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from pressure_chart import PressureChartData
     from result_export import DataSheetValues
     from station_profiles import StationTariffs
+    from vna_regression import VNARegressionChoice
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,55 @@ class CalculationSnapshot:
     tariffs_station_id: str = ''
     station_tariffs: StationTariffs | None = None
     vna_section_slots: tuple = ()
+    vna_regression_summary: pd.DataFrame | None = None
+    vna_regression_choices: dict[int, VNARegressionChoice] = field(default_factory=dict)
+    regression_date_column: str | None = None
+
+    def with_vna_regressions(self, choices: dict[int, VNARegressionChoice]) -> CalculationSnapshot:
+        """Recalculate the affected tables and export values from the accepted periods."""
+        from data_assembly import AssembledData, apply_economic_columns
+        from economics import calculate_economics
+        from reporting import update_regression_report
+        from RH_raschet import build_boundary_delta_table
+        from time_axis import book_date_location
+        from vna_regression import REGRESSION_SECTION, resolve_vna_regression_windows, vna_regression_summary
+
+        chart = self.pressure_chart
+        tariffs = self.station_tariffs
+        if (chart is None or chart.rh_values is None or chart.degradation_values is None or
+                tariffs is None or self.regression_date_column is None):
+            raise ValueError("Сначала выполните расчёт с принятыми периодами.")
+        windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, choices)
+        choices = {number: choice for number, choice in choices.items() if choice.mode != "auto"}
+        if choices == self.vna_regression_choices:
+            return self
+
+        delta = build_boundary_delta_table(chart.rh_values, chart.periods,
+                                           chart.degradation_values, vna_windows=windows)
+        economics = calculate_economics(
+            chart.rh_values, chart.periods,
+            gas_price_rub_per_m3=tariffs.gas_rub_per_nm3,
+            electricity_price_rub_per_mwh=tariffs.electricity_rub_per_mwh,
+            electricity_cost_rub_per_mwh=tariffs.electricity_cost_rub_per_mwh,
+            vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows,
+            date_location=book_date_location(self.input_files[0] if self.input_files else None,
+                                             self.regression_date_column),
+        )
+        summary = vna_regression_summary(chart.periods, delta, economics, choices)
+        data = replace(self.data, values=self.data.values.copy())
+        if isinstance(data, AssembledData):
+            data.headers = dict(data.headers)
+            apply_economic_columns(data, economics)
+        else:
+            data.apply_economic_result(economics, self.regression_date_column)
+        updated_tables = {"Дельты по регрессиям": delta, "Экономика": economics["table"],
+                          REGRESSION_SECTION: summary}
+        return replace(
+            self, data=data, sections=[(key, updated_tables.get(key, table)) for key, table in self.sections],
+            pressure_chart=replace(chart, degradation_deltas=delta),
+            report_data=update_regression_report(self.report_data, delta, economics),
+            vna_regression_summary=summary, vna_regression_choices=choices,
+        )
 
     def with_compressor_pair(self, period: int, rank: int) -> CalculationSnapshot:
         """A new export snapshot; analytical tables and TOP-10 stay untouched."""

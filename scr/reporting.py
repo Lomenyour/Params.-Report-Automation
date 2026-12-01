@@ -348,6 +348,87 @@ def _station_context(record=None) -> dict[str, Any]:
     }
 
 
+def _period_delta_context(delta_table, number):
+    if delta_table is not None and not delta_table.empty:
+        matches = delta_table[delta_table["Период"].astype(str).eq(str(number))]
+        if not matches.empty:
+            return _delta_context(matches.iloc[0])
+    return _delta_context(None)
+
+
+def _weighted_deltas_context(delta_table):
+    weighted = (
+        delta_table.attrs.get("weighted_summary") if delta_table is not None else None
+    ) or {}
+    return {
+        "n_priv": _number(weighted.get("delta_n"), 3),
+        "n_priv_percent": _fixed_number(weighted.get("delta_n_percent")),
+        "b_priv": _number(weighted.get("delta_b"), 3),
+        "b_priv_percent": _fixed_number(weighted.get("delta_b_percent")),
+        "eta_gtu_pp": _number(weighted.get("delta_eta"), 3),
+        "eta_gtu_percent": _number(weighted.get("delta_eta_percent"), 3),
+    }
+
+
+def _economics_context(economics_result, nominal_power=None):
+    total_row = _economics_total(economics_result.get("table"))
+    annualized = economics_result.get("annualized") or {}
+    vna_threshold = economics_result.get("vna_threshold")
+    power_threshold = nominal_power
+    if economics_result.get('method') == 'period_thresholds_half_hour_v2':
+        power_threshold = economics_result.get('power_threshold')
+    if power_threshold is None:
+        power_threshold = economics_result.get("power_threshold")
+    economic_periods = [{
+        'number': int(row['Период']),
+        'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), 1),
+        'vna_threshold_percent': _number(row.get('Порог ВНА, %'), 1),
+        'underproduction_hours': _number(row.get('Учтено для недовыработки, ч'), 1),
+        'fuel_hours': _number(row.get('Учтено для перерасхода, ч'), 1),
+        'status': row.get('Статус расчёта', ''),
+    } for row in economics_result.get('periods', [])]
+    thresholds_description = '; '.join(
+        f'период {row["number"]}: Nприв ≥ {row["power_threshold_mw"]} МВт, '
+        f'ВНА ≥ {row["vna_threshold_percent"]} %' for row in economic_periods)
+    annual_hours = economics_result.get('annualization_hours') or {}
+    return {
+        'method': economics_result.get('method', 'legacy'),
+        'periods': economic_periods,
+        'thresholds_description': ('Пороги: ' + thresholds_description + '.') if thresholds_description else '',
+        'method_note': 'Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
+            'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.',
+        'annualization_hours': {
+            'underproduction': _number(annual_hours.get('underproduction'), 1),
+            'fuel': _number(annual_hours.get('fuel'), 1),
+        },
+        "power_threshold_mw": _number(power_threshold, 1),
+        "vna_threshold_percent": _number(vna_threshold, 1),
+        "vna_nominal_threshold_percent": _number(NOMINAL_VNA_PERCENT, 0),
+        "total": {
+            "underproduction_mwh": _number(_get(total_row, "Недовыработка, МВт·ч"), 3),
+            "underproduction_rub": _money(_get(total_row, "Недовыработка, руб")),
+            "fuel_overrun_nm3": _number(_get(total_row, "Перерасход, нм³"), 3),
+            "fuel_overrun_rub": _money(_get(total_row, "Перерасход, руб")),
+            "total_cost_rub": _money(_get(total_row, "Общие издержки, руб")),
+        },
+        "annualized": {
+            "fuel_overrun_nm3": _number(annualized.get("fuel_overrun_nm3"), 3),
+            "fuel_overrun_rub": _money(annualized.get("fuel_overrun_rub")),
+            "underproduction_mwh": _number(annualized.get("underproduction_mwh"), 3),
+            "underproduction_rub": _money(annualized.get("underproduction_rub")),
+            "total_cost_rub": _money(annualized.get("total_cost_rub")),
+        },
+    }
+
+
+def update_regression_report(context, delta_table, economics_result):
+    """Refresh only the values derived from the two sets of regressions."""
+    periods = [{**period, "deltas": _period_delta_context(delta_table, period["number"])}
+               for period in context.get("periods", ())]
+    return {**context, "periods": periods, "economics": _economics_context(economics_result),
+            "weighted_deltas": _weighted_deltas_context(delta_table)}
+
+
 def build_report_data(
     *,
     source_data: pd.DataFrame | None,
@@ -382,15 +463,10 @@ def build_report_data(
         except (TypeError, ValueError):
             period_number = position
         vna_by_period[period_number] = table
-    for index, period_row in enumerate(periods_df.itertuples(index=False), start=1):
+    for position, period_row in enumerate(periods_df.itertuples(index=False), start=1):
+        index = int(getattr(period_row, "period", position))
         start = _find_boundary(boundary_table, index, "нач")
         end = _find_boundary(boundary_table, index, "кон")
-        delta = None
-        if delta_table is not None and not delta_table.empty:
-            matches = delta_table[delta_table["Период"].astype(str).eq(str(index))]
-            if not matches.empty:
-                delta = matches.iloc[0]
-
         periods.append({
             "number": index,
             "ordinal_genitive": ORDINAL_GENITIVE.get(index, f"{index}-го"),
@@ -407,7 +483,7 @@ def build_report_data(
                     if boundary_table is not None else None
                 ),
             },
-            "deltas": _delta_context(delta),
+            "deltas": _period_delta_context(delta_table, index),
             "vna_top1": _vna_top_context(
                 vna_by_period.get(index)
             ),
@@ -428,29 +504,6 @@ def build_report_data(
         # cannot represent hours of a disjoint manual selection in the report.
         input_total = len(source_data) * RECORD_HOURS if source_data is not None else None
         calculated_total = len(rh_data) * RECORD_HOURS
-    total_row = _economics_total(economics_result.get("table"))
-    annualized = economics_result.get("annualized") or {}
-    weighted = (
-        delta_table.attrs.get("weighted_summary") if delta_table is not None else None
-    ) or {}
-    vna_threshold = economics_result.get("vna_threshold")
-    power_threshold = nominal_hours.get("power_threshold")
-    if economics_result.get('method') == 'period_thresholds_half_hour_v2':
-        power_threshold = economics_result.get('power_threshold')
-    if power_threshold is None:
-        power_threshold = economics_result.get("power_threshold")
-    economic_periods = [{
-        'number': int(row['Период']),
-        'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), 1),
-        'vna_threshold_percent': _number(row.get('Порог ВНА, %'), 1),
-        'underproduction_hours': _number(row.get('Учтено для недовыработки, ч'), 1),
-        'fuel_hours': _number(row.get('Учтено для перерасхода, ч'), 1),
-        'status': row.get('Статус расчёта', ''),
-    } for row in economics_result.get('periods', [])]
-    thresholds_description = '; '.join(
-        f'период {row["number"]}: Nприв ≥ {row["power_threshold_mw"]} МВт, '
-        f'ВНА ≥ {row["vna_threshold_percent"]} %' for row in economic_periods)
-    annual_hours = economics_result.get('annualization_hours') or {}
 
     return {
         "schema_version": "1.1",
@@ -482,42 +535,8 @@ def build_report_data(
             "nominal_vna_records": int(nominal_hours.get("vna_records", 0)),
         },
         "periods": periods,
-        "economics": {
-            'method': economics_result.get('method', 'legacy'),
-            'periods': economic_periods,
-            'thresholds_description': ('Пороги: ' + thresholds_description + '.') if thresholds_description else '',
-            'method_note': 'Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
-                'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.',
-            'annualization_hours': {
-                'underproduction': _number(annual_hours.get('underproduction'), 1),
-                'fuel': _number(annual_hours.get('fuel'), 1),
-            },
-            "power_threshold_mw": _number(power_threshold, 1),
-            "vna_threshold_percent": _number(vna_threshold, 1),
-            "vna_nominal_threshold_percent": _number(NOMINAL_VNA_PERCENT, 0),
-            "total": {
-                "underproduction_mwh": _number(_get(total_row, "Недовыработка, МВт·ч"), 3),
-                "underproduction_rub": _money(_get(total_row, "Недовыработка, руб")),
-                "fuel_overrun_nm3": _number(_get(total_row, "Перерасход, нм³"), 3),
-                "fuel_overrun_rub": _money(_get(total_row, "Перерасход, руб")),
-                "total_cost_rub": _money(_get(total_row, "Общие издержки, руб")),
-            },
-            "annualized": {
-                "fuel_overrun_nm3": _number(annualized.get("fuel_overrun_nm3"), 3),
-                "fuel_overrun_rub": _money(annualized.get("fuel_overrun_rub")),
-                "underproduction_mwh": _number(annualized.get("underproduction_mwh"), 3),
-                "underproduction_rub": _money(annualized.get("underproduction_rub")),
-                "total_cost_rub": _money(annualized.get("total_cost_rub")),
-            },
-        },
-        "weighted_deltas": {
-            "n_priv": _number(weighted.get("delta_n"), 3),
-            "n_priv_percent": _fixed_number(weighted.get("delta_n_percent")),
-            "b_priv": _number(weighted.get("delta_b"), 3),
-            "b_priv_percent": _fixed_number(weighted.get("delta_b_percent")),
-            "eta_gtu_pp": _number(weighted.get("delta_eta"), 3),
-            "eta_gtu_percent": _number(weighted.get("delta_eta_percent"), 3),
-        },
+        "economics": _economics_context(economics_result, nominal_hours.get("power_threshold")),
+        "weighted_deltas": _weighted_deltas_context(delta_table),
     }
 
 

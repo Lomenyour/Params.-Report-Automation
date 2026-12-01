@@ -68,6 +68,7 @@ from chart_events_ui import ChartEventsDialog
 from chart_text import apply_figure_font
 from ui_theme import build_widgets, configure_theme, show_empty_states, update_status
 from calculation_snapshot import CalculationSnapshot
+from vna_regression import REGRESSION_SECTION, vna_regression_summary
 from reporting import (
     DEFAULT_REPORT_DIR,
     DEFAULT_TEMPLATE,
@@ -1133,6 +1134,9 @@ class CalculationApp(tk.Tk):
                 sections = collect_result_tables(
                     rh_periods, output_tables, vna_results, economics_result["table"]
                 )
+                regression_summary = vna_regression_summary(rh_periods, output_tables.get("delta"), economics_result)
+                if not regression_summary.empty:
+                    sections.append((REGRESSION_SECTION, regression_summary))
                 contact_names = ()
                 try:
                     contact_names = self.station_repository.get_station_information(station.id).contact_names
@@ -1178,6 +1182,8 @@ class CalculationApp(tk.Tk):
                     book_profile=book_setup.metadata(),
                     tariffs_station_id=station.id,
                     station_tariffs=StationTariffs(gas_tariff, electricity_tariff, electricity_cost),
+                    vna_regression_summary=regression_summary,
+                    regression_date_column=book_setup.bindings['date']['column'],
                 )
 
                 pressure_figure = plot_pressure_drops(

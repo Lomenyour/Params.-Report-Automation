@@ -117,7 +117,7 @@ def _common_threshold(periods, key):
 def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                         electricity_price_rub_per_mwh, power_threshold=None,
                         vna_data=None, electricity_cost_rub_per_mwh=0.,
-                        delta_table=None, nominal_hours=None, *, date_location=None):
+                        delta_table=None, nominal_hours=None, *, date_location=None, vna_windows=None):
     """Своё окно режима/часы для каждого периода и каждого вида потерь.
 
     power_threshold/nominal_hours оставлены для совместимости вызывающего
@@ -127,6 +127,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     from RH_raschet import build_power_distribution
 
     location = date_location or 'Экономика'
+    vna_windows = vna_windows or {}
     original = pd.to_datetime(data['date'], errors='coerce')
     if original.isna().any():
         raise ValueError('Для построчной экономики нужны корректные даты всех строк.')
@@ -182,15 +183,20 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         time_ok = np.isfinite(tau) & (tau >= 0)
         power_quality = working & vna_valid & temperature_ok & time_ok
         fuel_quality = power_quality & np.isfinite(b) & (b > B_MIN) & (b < B_MAX)
-        # Keep the established dominant 1 pp regression regime, independently
-        # of the nominal thresholds used for the loss numerator/denominator.
-        interval = _dominant_vna_interval(part.loc[power_quality])
+        # The regression interval and the hours eligible for losses are separate.
         in_interval = np.zeros(len(part), dtype=bool)
         interval_label = 'нет данных'
-        if interval is not None:
-            left, right, count = interval
-            in_interval = (vna >= left) & ((vna < right) | ((right == 100) & (vna == 100)))
-            interval_label = f'{left:.0f}–{right:.0f} % ({count})'
+        if number in vna_windows:
+            window = vna_windows[number]
+            if window is not None:
+                in_interval = window.select(vna)
+                interval_label = f'{window.label} ({int((power_quality & in_interval).sum())})'
+        else:
+            interval = _dominant_vna_interval(part.loc[power_quality])
+            if interval is not None:
+                left, right, count = interval
+                in_interval = (vna >= left) & ((vna < right) | ((right == 100) & (vna == 100)))
+                interval_label = f'{left:.0f}–{right:.0f} % ({count})'
         k_n, _, n_count = _ols(power[power_quality & in_interval], tau[power_quality & in_interval])
         k_b, _, b_count = _ols(b[fuel_quality & in_interval], tau[fuel_quality & in_interval])
         thresholds_known = np.isfinite(n_limit) and np.isfinite(vna_limit)

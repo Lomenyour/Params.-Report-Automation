@@ -967,12 +967,14 @@ def _equation(slope, intercept):
     return f"{slope:.10f} × x {sign} {abs(intercept):.10f}"
 
 
-def build_boundary_delta_table(df, periods_df, vna_data=None):
-    """Строит таблицу дельт по регрессиям в доминирующем интервале ВНА."""
+def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=None):
+    """Строит таблицу дельт по автоматическим или явно выбранным интервалам ВНА."""
 
     rows = []
     period_start_values = {}
     vna_intervals = {}
+    regression_counts = {}
+    vna_windows = vna_windows or {}
 
     for row in periods_df.itertuples(index=False):
         period_number = int(row.period)
@@ -987,20 +989,26 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
 
         if "period" in vna_data.columns:
             vna_period = vna_data[vna_data["period"] == period_number].copy()
+        elif period_number in vna_windows:
+            dates = pd.to_datetime(vna_data["date"], errors="coerce")
+            vna_period = vna_data.loc[dates.between(row.date_start, row.date_end)]
         else:
             vna_period = vna_data.copy()
 
-        interval = _dominant_vna_interval(vna_period)
-        if interval is None:
-            rows.append({"Период": period_number, "VNA-фильтр": "нет данных"})
-            continue
-
-        vna_start, vna_end, vna_count = interval
-        vna_intervals[period_number] = interval
-        selected = vna_period[
-            (pd.to_numeric(vna_period["vna"], errors="coerce") >= vna_start)
-            & (pd.to_numeric(vna_period["vna"], errors="coerce") < vna_end)
-        ].copy()
+        vna = pd.to_numeric(vna_period["vna"], errors="coerce")
+        if period_number in vna_windows:
+            window = vna_windows[period_number]
+            selected = vna_period.loc[window.select(vna)] if window is not None else vna_period.iloc[:0]
+            filter_label = f"{window.label} ({len(selected)})" if window is not None else "нет данных"
+        else:
+            interval = _dominant_vna_interval(vna_period)
+            if interval is None:
+                rows.append({"Период": period_number, "VNA-фильтр": "нет данных"})
+                continue
+            vna_start, vna_end, vna_count = interval
+            vna_intervals[period_number] = interval
+            selected = vna_period.loc[(vna >= vna_start) & (vna < vna_end)]
+            filter_label = f"{vna_start:.0f}–{vna_end:.0f} % ({vna_count})"
 
         hours_start = pd.to_numeric(period_df["hours"], errors="coerce").iloc[0]
         hours_end = pd.to_numeric(period_df["hours"], errors="coerce").iloc[-1]
@@ -1010,6 +1018,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
             "b": _fit_time_regression(selected, "fuel_specific"),
             "eta": _fit_time_regression(selected, "eta_gtu"),
         }
+        regression_counts[period_number] = {key: fit[2] for key, fit in regressions.items()}
 
         delta_n, raw_n = _regression_delta(
             regressions["N"][0], hours_start, hours_end
@@ -1041,7 +1050,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
 
         rows.append({
             "Период": period_number,
-            "VNA-фильтр": f"{vna_start:.0f}–{vna_end:.0f} % ({vna_count})",
+            "VNA-фильтр": filter_label,
             "Часы начала": hours_start,
             "Часы конца": hours_end,
             "k_Nприв": regressions["N"][0],
@@ -1059,10 +1068,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
         })
 
         print()
-        print(
-            f"Период {period_number}: регрессии по ВНА "
-            f"{vna_start:.0f}–{vna_end:.0f} % ({vna_count} записей)"
-        )
+        print(f"Период {period_number}: регрессии по ВНА {filter_label}")
         print(f"  Nприв = {_equation(*regressions['N'][:2])}")
         print(f"  bприв = {_equation(*regressions['b'][:2])}")
         print(f"  ηГТУ  = {_equation(*regressions['eta'][:2])}")
@@ -1070,6 +1076,8 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
     result = pd.DataFrame(rows)
     result.attrs["period_start_values"] = period_start_values
     result.attrs["vna_intervals"] = vna_intervals
+    result.attrs["vna_windows"] = dict(vna_windows)
+    result.attrs["regression_counts"] = regression_counts
     result.attrs["weighted_summary"] = (
         build_weighted_delta_summary(result) if not result.empty else None
     )

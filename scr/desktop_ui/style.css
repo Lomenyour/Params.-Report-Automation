@@ -376,6 +376,13 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-period-event-list { list-style:none; padding:0; margin:0; }
 #desktop .gtu-period-event-list li { display:flex; justify-content:space-between; gap:12px; align-items:center; padding:8px 0; border-bottom:1px solid var(--gtu-border); }
 #desktop .gtu-period-event-list strong, #desktop .gtu-period-event-list small { display:block; overflow-wrap:anywhere; }
+#desktop .gtu-dialog[data-kind="vnaRegressions"] .gtu-dialog-body { padding:5px; }
+#desktop .gtu-vna-regression-period { display:grid; gap:6px; padding:10px 0; border-top:1px solid var(--gtu-line); }
+#desktop .gtu-vna-regression-period h4, #desktop .gtu-vna-regression-period p { margin:0; }
+#desktop .gtu-vna-regression-period label { display:grid; gap:4px; min-width:0; }
+#desktop .gtu-vna-manual { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+#desktop .gtu-vna-manual label:first-child { grid-column:1 / -1; }
+#desktop .gtu-vna-manual[hidden], #desktop .gtu-vna-manual label[hidden] { display:none; }
 #desktop .gtu-passport-notes { margin: 0 0 12px; padding-left: 18px; list-style: disc; line-height: 1.5; }
 #desktop .gtu-passport-notes li { margin: 0; padding-left: 2px; }
 #desktop .gtu-passport-notes li::marker { font-weight: 700; }
@@ -391,6 +398,7 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-mapping-table .gtu-field { padding: 7px 8px; min-height: 34px; }
 #desktop .gtu-overlay.periods { background: transparent; pointer-events: none; justify-items: end; align-items: end; }
 #desktop .gtu-overlay.periods .gtu-dialog { pointer-events: auto; width: min(520px, calc(100% - 20px)); }
+#desktop .gtu-overlay.periods .gtu-dialog[data-kind="vnaRegressions"] { justify-self:start; width:min(430px,100%); max-height:min(590px,calc(100dvh - 40px)); }
 #desktop .gtu-overlay.periods .gtu-dialog-head { cursor: move; user-select: none; }
 #desktop .gtu-dialog.collapsed .gtu-dialog-body, #desktop .gtu-dialog.collapsed .gtu-dialog-actions { display: none; }
 #desktop .gtu-dialog.collapsed .gtu-dialog-head { margin: 0; }

@@ -45,6 +45,11 @@
     }));
   }
 
+  function paintRegressionAction() {
+    const button = panel.querySelector('[data-action="vnaRegressions"]');
+    if (button) button.disabled = !model?.vnaRegressionAvailable || model.running || model.exporting;
+  }
+
   function initializePressureProbe(stage, readoutHost, probe) {
     if (!probe?.points?.length) return;
     const points = probe.points;
@@ -376,6 +381,12 @@
         events.dataset.action = 'periodEvents';
         controls.prepend(events);
         paintPeriodEvents();
+      } else if (selected === 'vna') {
+        const settings = element('button', 'gtu-action', 'ВНА для регрессий');
+        settings.type = 'button';
+        settings.dataset.action = 'vnaRegressions';
+        controls.prepend(settings);
+        paintRegressionAction();
       }
       const stage = element('div', 'gtu-figure-stage');
       const image = element('img', 'gtu-figure');
@@ -455,16 +466,23 @@
     if (selected !== model.tab) { rememberScroll(); selected = model.tab; renderView(false); }
     else if (!views[selected]) emptyState();
     paintPeriodEvents();
+    paintRegressionAction();
     GtuChoiceField.sync(root);
   }
   function closeDialogLocally() {
-    const returnToEvents = dialogPayload?.kind === 'periodEvents';
+    const opener = {periodEvents:'periodEvents', vnaRegressions:'vnaRegressions'}[dialogPayload?.kind];
     GtuChoiceField.close();
     layer.hidden = true; layer.replaceChildren(); layer.classList.remove('periods');
     root.querySelector('.gtu-settings').inert = false;
     root.querySelector('main').inert = false;
     dialogPayload = null;
-    if (returnToEvents) panel.querySelector('[data-action="periodEvents"]')?.focus();
+    if (opener) panel.querySelector(`[data-action="${opener}"]`)?.focus();
+  }
+
+  function dialogField(title, control) {
+    const label = element('label', '', title);
+    label.append(control);
+    return label;
   }
 
   function periodEventForm(payload, body) {
@@ -472,15 +490,12 @@
     const template = element('select', 'gtu-field');
     const custom = element('input', 'gtu-field');
     const slot = element('select', 'gtu-field');
-    function field(title, control) {
-      const label = element('label', '', title);
-      label.append(control);
-      return label;
-    }
+    template.setAttribute('aria-label', 'Событие');
+    slot.setAttribute('aria-label', 'Положение на диаграмме');
     payload.presets.forEach(text => template.add(new Option(text, text)));
     template.add(new Option('Свой текст', ''));
     payload.slots.forEach(item => slot.add(new Option(item.text, item.key)));
-    const customField = field('Текст события', custom);
+    const customField = dialogField('Текст события', custom);
     customField.hidden = true;
     custom.required = true;
     custom.disabled = true;
@@ -491,7 +506,7 @@
     };
     const add = element('button', 'gtu-action gtu-primary', 'Добавить');
     add.type = 'submit';
-    form.append(field('Событие', template), customField, field('Положение на диаграмме', slot), add);
+    form.append(dialogField('Событие', template), customField, dialogField('Положение на диаграмме', slot), add);
     form.onsubmit = event => {
       event.preventDefault();
       const text = (template.value || custom.value).trim();
@@ -515,24 +530,69 @@
     return () => form.requestSubmit();
   }
 
+  function regressionFields(body, periods) {
+    return periods.map(({number, dates, choice, summary}) => {
+      const section = element('section', 'gtu-vna-regression-period');
+      const heading = element('h4', '', `Период ${number}`);
+      const mode = element('select', 'gtu-field');
+      [['Как сейчас','auto'], ['От максимума','max'], ['Вручную','manual']]
+        .forEach(([text, value]) => mode.add(new Option(text, value)));
+      mode.value = ['range','above'].includes(choice.mode) ? 'manual' : choice.mode;
+      mode.setAttribute('aria-label', `Режим отбора ВНА, период ${number}`);
+
+      const method = element('select', 'gtu-field');
+      method.add(new Option('Интервал', 'range'));
+      method.add(new Option('Строго больше', 'above'));
+      method.value = choice.mode === 'above' ? 'above' : 'range';
+      method.setAttribute('aria-label', `Условие отбора ВНА, период ${number}`);
+      const lower = element('input', 'gtu-field');
+      const upper = element('input', 'gtu-field');
+      for (const input of [lower, upper]) input.inputMode = 'decimal';
+      lower.value = choice.lower ?? '';
+      upper.value = choice.mode === 'range' ? choice.upper : '';
+      const manual = element('div', 'gtu-vna-manual');
+      const top = dialogField('Верхняя граница, %', upper);
+      manual.append(dialogField('Условие', method), dialogField('Нижняя граница, %', lower), top);
+      function updateFields() {
+        manual.hidden = mode.value !== 'manual';
+        top.hidden = method.value === 'above';
+      }
+      mode.addEventListener('change', updateFields);
+      method.addEventListener('change', updateFields);
+      updateFields();
+
+      const counts = ['Точек Nприв', 'Точек bприв', 'Точек КПД ГТУ'].map(key => summary[key]);
+      const economy = ['Точек Nприв (экономика)', 'Точек bприв (экономика)'].map(key => summary[key]);
+      const interval = key => summary[key].replace(/ \(\d+\)$/, '');
+      section.append(heading, element('small', 'gtu-caption', dates), dialogField('Режим отбора', mode), manual,
+        element('p', 'gtu-caption', `Деградация · ${interval('ВНА для деградации')} · точек N ${counts[0]}, b ${counts[1]}, КПД ${counts[2]}`),
+        element('p', 'gtu-caption', `Экономика · ${interval('ВНА для экономики')} · точек N ${economy[0]}, b ${economy[1]}`));
+      body.append(section);
+      return () => ({period:number, mode:mode.value === 'manual' ? method.value : mode.value,
+                     lower:lower.value, upper:upper.value});
+    });
+  }
+
   function showDialog(payload) {
     GtuChoiceField.close();
     if (!payload) { closeDialogLocally(); return; }
     dialogPayload = payload;
     const periods = payload.kind === 'periods';
     const periodEvents = payload.kind === 'periodEvents';
-    layer.classList.toggle('periods', periods);
+    const vnaRegressions = payload.kind === 'vnaRegressions';
+    const floating = periods || vnaRegressions;
+    layer.classList.toggle('periods', floating);
     root.querySelector('.gtu-settings').inert = !periods;
-    root.querySelector('main').inert = !periods;
+    root.querySelector('main').inert = !floating;
     const dialog = element('section', 'gtu-dialog');
     dialog.dataset.kind = payload.kind;
-    dialog.role = 'dialog'; dialog.setAttribute('aria-modal', String(!periods));
+    dialog.role = 'dialog'; dialog.setAttribute('aria-modal', String(!floating));
     dialog.setAttribute('aria-label', payload.title);
     const header = element('div', 'gtu-dialog-head');
     header.append(element('h3', '', payload.title));
-    if (periods) {
+    if (floating) {
       const collapse = element('button', 'gtu-action', 'Свернуть'); collapse.type = 'button';
-      collapse.onclick = () => { const collapsed = dialog.classList.toggle('collapsed'); collapse.textContent = collapsed ? 'Развернуть' : 'Свернуть'; };
+      collapse.onclick = () => { GtuChoiceField.close(); const collapsed = dialog.classList.toggle('collapsed'); collapse.textContent = collapsed ? 'Развернуть' : 'Свернуть'; };
       header.append(collapse);
       header.onpointerdown = event => {
         if (event.target.closest('button')) return;
@@ -549,7 +609,7 @@
     const description = element(gasPassport ? 'li' : 'p');
     description.textContent = periods ? 'Проверьте автоматическую разбивку. Одна строка — один период: дата начала; дата конца. График остаётся доступен.' : payload.kind === 'events' ? 'Каждая строка: дата; подпись события. Например: 01.05.2026; Замена ВЛО. Можно указать время.' : payload.kind === 'gasPassport' ? 'Значения относятся к указанным ТЭЦ и ГТ. Допустимы точка и запятая. Состав — молярные доли 0..1; пустые компоненты не сохраняются.' : 'Проверьте каналы, колонки листа «Данные» и коэффициенты перевода единиц. Колонку можно ввести вручную по букве.';
     const introduction = gasPassport ? element('ul', 'gtu-passport-notes gtu-caption') : body;
-    if (!periodEvents) introduction.append(description);
+    if (!periodEvents && !vnaRegressions) introduction.append(description);
     if (gasPassport) body.append(introduction);
     if (payload.note) introduction.append(element(gasPassport ? 'li' : 'p','gtu-caption',payload.note));
     if (payload.kind === 'corrections') {
@@ -557,6 +617,7 @@
     }
     let editor = null;
     let addPeriodEvent = null;
+    let regressionValues = [];
     const mappingInputs = [];
     const gasInputs = [];
     const gasEntries = [];
@@ -565,6 +626,8 @@
     const bookRows=()=>bookInputs.map(item=>({column:item.data.column,role:payload.roles.find(role=>role.label===item.role.value)?.value||'',unit:item.unit.value,kind:({'Расчётный':'computed','Измеренный':'measured','Служебный':'service'})[item.kind.value],recipe:item.data.recipe}));
     if (periodEvents) {
       addPeriodEvent = periodEventForm(payload, body);
+    } else if (vnaRegressions) {
+      regressionValues = regressionFields(body, payload.periods);
     } else if (payload.kind === 'bookMapping') {
       description.textContent='Проверьте сохранённый маппинг ТЭЦ/ГТ. Измеренные столбцы принимают данные датчиков, расчётные вычисляются по формулам, служебные содержат дату и наработку.';
       const toolbar=element('div','gtu-book-toolbar'), formulasButton=element('button','gtu-action','Показать расчётные формулы');
@@ -831,8 +894,9 @@
     }
     const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : periodEvents || payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
     cancel.onclick = () => send('dialog', {action: periods ? 'auto' : 'cancel'});
-    const accept = element('button', 'gtu-action gtu-primary', periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
+    const accept = element('button', 'gtu-action gtu-primary', vnaRegressions ? 'Пересчитать регрессии' : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
     accept.onclick = () => { if (mappingInputs.some(({factor}) => !factor.reportValidity())) return;
+      if (vnaRegressions) { send('dialog', {action:'accept', choices:regressionValues.map(get => get())}); return; }
       if(payload.kind==='gasPassport') {
         const invalid=gasEntries.find(entry=>entry.chError);
         if(invalid){invalid.section.open=true;invalid.status.scrollIntoView({block:'center'});return;}
@@ -842,13 +906,16 @@
       if(payload.kind==='gasPassport') result.entries=gasEntries.map(item=>({valid_from:item.from.value,valid_until:item.until.value,values:Object.fromEntries(item.fields.map(({key,input})=>[key,input.value]))})); send('dialog',result); };
     if(periodEvents || payload.kind==='bookCorrections')actions.append(cancel);else actions.append(cancel,accept);
     dialog.append(header, body, actions); layer.replaceChildren(dialog); layer.hidden = false;
-    requestAnimationFrame(() => (periodEvents ? dialog.querySelector('select') : editor || dialog.querySelector('input') || (payload.kind==='bookCorrections'?cancel:accept)).focus());
+    if (periodEvents || vnaRegressions) {
+      dialog.querySelectorAll('select').forEach(select => GtuChoiceField.enhanceSelect(select,{root}));
+    }
+    requestAnimationFrame(() => (editor || dialog.querySelector('input') || (payload.kind==='bookCorrections'?cancel:accept)).focus());
     dialog.onkeydown = event => {
       if (event.key === 'Escape') { event.preventDefault(); cancel.click(); }
       if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); if (periodEvents) addPeriodEvent(); else accept.click(); }
-      if (!periods && event.key === 'Tab') {
-        const controls = [...dialog.querySelectorAll(periodEvents ? 'input, select, button' : 'input, textarea, button')]
-          .filter(node => !node.disabled && node.getClientRects().length);
+      if (!floating && event.key === 'Tab') {
+        const controls = [...dialog.querySelectorAll('input, textarea, select, button')]
+          .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
         const first = controls[0], last = controls[controls.length - 1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }

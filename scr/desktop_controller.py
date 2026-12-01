@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import replace
+from dataclasses import asdict, replace
 import inspect
 import io
 import json
@@ -36,6 +36,7 @@ from compressor_degradation_chart import (
 from compressor_preview import render_compressor_preview
 from pressure_probe import pressure_probe_payload
 from time_axis import DateValidationError
+from vna_regression import VNARegressionChoice
 
 
 # Это те же code objects, что и у проверенного сценария. Меняется только
@@ -203,6 +204,43 @@ class PeriodEventsDialog(Dialog):
         self.refresh()
 
 
+class VNARegressionDialog(Dialog):
+    def __init__(self, controller):
+        snapshot = controller.last_result
+        summaries = snapshot.vna_regression_summary.set_index("Период").to_dict("index")
+        self.numbers = set(summaries)
+        periods = []
+        for row in snapshot.pressure_chart.periods.itertuples(index=False):
+            number = int(row.period)
+            periods.append({
+                "number": number,
+                "dates": f"{row.date_start:%d.%m.%Y} – {row.date_end:%d.%m.%Y}",
+                "choice": asdict(snapshot.vna_regression_choices.get(number, VNARegressionChoice())),
+                "summary": summaries[number],
+            })
+        super().__init__(controller, {"kind": "vnaRegressions", "title": "ВНА для регрессий",
+                                      "periods": periods})
+
+    def accept(self, payload):
+        choices = {}
+        try:
+            for row in payload.get("choices", []):
+                number = row["period"]
+                if type(number) is not int or number not in self.numbers or number in choices:
+                    raise ValueError("Проверьте список периодов.")
+                try:
+                    choices[number] = VNARegressionChoice(row["mode"], row.get("lower"), row.get("upper"))
+                except ValueError as error:
+                    raise ValueError(f"Период {number}. {error}") from error
+            if set(choices) != self.numbers:
+                raise ValueError("Выберите режим ВНА для каждого периода.")
+        except (ValueError, TypeError, KeyError) as error:
+            self.controller.messages.showerror("ВНА для регрессий", str(error))
+            return
+        self.destroy()
+        self.controller._start_vna_regressions(choices)
+
+
 class MappingDialog(Dialog):
     def __init__(self, parent, suggestions, target_headers, source_headers,
                  verified_duplicates, station_id):
@@ -353,6 +391,9 @@ class DesktopController(QObject):
         self._compressor_algorithm_job = None
         self._algorithm_events.progress.connect(self._algorithm_progress)
         self._algorithm_events.completed.connect(self._finish_compressor_algorithm)
+        self._regression_events = PreviewEvents(self)
+        self._regression_events.completed.connect(self._finish_vna_regressions)
+        self._vna_regression_job = None
         self.dialog, self.period_request = None, None
         self.messages, self.files = Messages(window), FileDialogs(window)
         replacements = {"filedialog": self.files, "messagebox": self.messages,
@@ -462,6 +503,7 @@ class DesktopController(QObject):
             "running": self.calculation_running, "exporting": self.export_running,
             "hasResult": self.last_result is not None,
             "pressureEvents": self._pressure_events_state(),
+            "vnaRegressionAvailable": self._vna_regression_available(),
         }
 
     def _pressure_events_state(self):
@@ -485,6 +527,60 @@ class DesktopController(QObject):
             return
         self.dialog = PeriodEventsDialog(self)
         self.dialog.refresh()
+
+    def _vna_regression_available(self):
+        summary = self.last_result.vna_regression_summary if self.last_result is not None else None
+        return summary is not None and not summary.empty
+
+    def open_vna_regressions(self):
+        if self.calculation_running or self.export_running or not self._vna_regression_available():
+            return
+        self.dialog = VNARegressionDialog(self)
+        self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
+
+    def _start_vna_regressions(self, choices):
+        snapshot = self.last_result
+        if {n: choice for n, choice in choices.items() if choice.mode != "auto"} == snapshot.vna_regression_choices:
+            return
+        self.calculation_running = True
+        self._vna_regression_job = snapshot
+        self.progress.start(10)
+        self.status_label.configure(text="Пересчёт регрессий ВНА…")
+        self._update_input_controls()
+
+        def calculate():
+            result = {"snapshot": snapshot}
+            try:
+                result["updated"] = snapshot.with_vna_regressions(choices)
+            except Exception as error:
+                result.update(error=str(error), traceback=traceback.format_exc())
+            try:
+                self._regression_events.completed.emit(result)
+            except RuntimeError:
+                pass  # The window may close during the calculation.
+
+        threading.Thread(target=calculate, daemon=True).start()
+
+    @Slot(object)
+    def _finish_vna_regressions(self, result):
+        if self.closed or result["snapshot"] is not self._vna_regression_job:
+            return
+        self._vna_regression_job = None
+        self.calculation_running = False
+        self.progress.stop()
+        self.status_label.configure(text="Завершён")
+        self._update_input_controls()
+        if result["snapshot"] is not self.last_result:
+            return
+        if "error" in result:
+            self._append_log(result["traceback"])
+            self.messages.showerror("Пересчёт регрессий ВНА", result["error"])
+            return
+        self.last_result = updated = result["updated"]
+        self._show_table("delta", updated.pressure_chart.degradation_deltas)
+        self._show_table("economics", dict(updated.sections)["Экономика"])
+        self._append_log("\nПересчитаны регрессии деградации и экономики.\n" +
+                         updated.vna_regression_summary.to_string(index=False) + "\n")
 
     def after(self, milliseconds, callback):
         timer = QTimer(self)
@@ -516,8 +612,9 @@ class DesktopController(QObject):
             self.log_changed.emit(json.dumps({"replace": ""}))
 
     def _clear_charts(self):
-        if self._compressor_algorithm_job is not None:
+        if self._compressor_algorithm_job is not None or self._vna_regression_job is not None:
             self._compressor_algorithm_job = None
+            self._vna_regression_job = None
             self.calculation_running = False
             self.progress.stop()
             self._update_input_controls()
@@ -821,6 +918,9 @@ class DesktopController(QObject):
             return
         if name == "periodEvents":
             self.open_period_events()
+            return
+        if name == "vnaRegressions":
+            self.open_vna_regressions()
             return
         actions = {"file": self.choose_file, "raw": self.choose_raw_file,
                    "bookMapping": self.review_book_mapping,

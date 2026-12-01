@@ -5,6 +5,7 @@ from tkinter import ttk, messagebox
 from gas_passport import COMPONENTS, GasPassport, GasPassportHistory, passport_entries
 from gas_composition import CH_METHOD, calculate_ch
 from ui_theme import ScrollableSettings
+from workbook_gas import FIELDS as FALLBACK_FIELDS, WorkbookGasSettings
 
 FIELDS = (("carbon_hydrogen_ratio", "C/H — автоматически", "кг C/кг H"),
           ("density_kg_per_nm3", "Плотность", "кг/нм³"),
@@ -52,7 +53,7 @@ def history_from_rows(rows, station_id, unit):
 
 
 class GasPassportDialog(tk.Toplevel):
-    def __init__(self, parent, passport, station_id, unit, station_name):
+    def __init__(self, parent, passport, station_id, unit, station_name, *, fallback=None):
         super().__init__(parent)
         self.result = None
         self.station_id, self.unit = station_id, unit
@@ -65,23 +66,53 @@ class GasPassportDialog(tk.Toplevel):
         ttk.Label(self, text="Точка и запятая допустимы. Состав вводится в долях 0..1.").pack(padx=18)
         ttk.Label(self, text="Один паспорт без дат — весь диапазон. Окончание срока не включается.").pack(padx=12)
         self.notebook = ttk.Notebook(self)
+        self.without_passport = tk.BooleanVar(value=fallback is not None and fallback.settings is not None)
+        self.fallback_fields = {}
+        if fallback is not None:
+            ttk.Checkbutton(self, text='Паспорта нет — использовать данные из книги',
+                            variable=self.without_passport, command=self._show_gas_mode).pack(anchor='w', padx=12, pady=8)
+            self.fallback_panel = ttk.Frame(self, padding=12)
+            ttk.Label(self.fallback_panel, text=fallback.summary(), wraplength=500, justify='left').pack(anchor='w')
+            stored = fallback.settings or WorkbookGasSettings()
+            for key, label in FALLBACK_FIELDS:
+                ttk.Label(self.fallback_panel, text=label).pack(anchor='w', pady=(6, 0))
+                value = getattr(stored, key)
+                self.fallback_fields[key] = tk.StringVar(value='' if value is None else str(value))
+                entry = ttk.Entry(self.fallback_panel, textvariable=self.fallback_fields[key])
+                entry.pack(fill='x')
         self.notebook.pack(fill="both", expand=True)
         self.entries = []
         for row in history_rows(passport):
             self.add_entry(row)
-        ttk.Button(self, text="+ Добавить паспорт", command=self.add_entry).pack(anchor="w", padx=12, pady=5)
-        actions = ttk.Frame(self, padding=12)
-        actions.pack(fill="x")
-        ttk.Button(actions, text="Отмена", command=self.destroy).pack(side="right")
-        ttk.Button(actions, text="Сохранить", command=self.accept).pack(side="right", padx=8)
+        self.add_button = ttk.Button(self, text="+ Добавить паспорт", command=self.add_entry)
+        self.add_button.pack(anchor="w", padx=12, pady=5)
+        self.actions = ttk.Frame(self, padding=12)
+        self.actions.pack(fill="x")
+        ttk.Button(self.actions, text="Отмена", command=self.destroy).pack(side="right")
+        ttk.Button(self.actions, text="Сохранить", command=self.accept).pack(side="right", padx=8)
+        if fallback is not None:
+            self._show_gas_mode()
         self.grab_set()
+
+    def _show_gas_mode(self):
+        if self.without_passport.get():
+            self.notebook.pack_forget()
+            self.add_button.pack_forget()
+            self.fallback_panel.pack(fill='x', before=self.actions)
+        else:
+            self.fallback_panel.pack_forget()
+            self.notebook.pack(fill='both', expand=True, before=self.actions)
+            self.add_button.pack(anchor='w', padx=12, pady=5, before=self.actions)
 
     def accept(self):
         try:
-            self.result = history_from_rows([
-                {"values": {key: value.get() for key, value in values.items()},
-                 "valid_from": start.get(), "valid_until": end.get()}
-                for _, values, start, end in self.entries], self.station_id, self.unit)
+            if self.without_passport.get():
+                self.result = WorkbookGasSettings.from_fields({key: field.get() for key, field in self.fallback_fields.items()})
+            else:
+                self.result = history_from_rows([
+                    {"values": {key: value.get() for key, value in values.items()},
+                     "valid_from": start.get(), "valid_until": end.get()}
+                    for _, values, start, end in self.entries], self.station_id, self.unit)
         except ValueError as error:
             messagebox.showerror("Паспорт газа", str(error), parent=self)
             return

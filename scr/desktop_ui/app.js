@@ -618,6 +618,7 @@
     let editor = null;
     let addPeriodEvent = null;
     let regressionValues = [];
+    let gasFallback = null;
     const mappingInputs = [];
     const gasInputs = [];
     const gasEntries = [];
@@ -805,6 +806,26 @@
       introduction.append(element('li','','Один паспорт без дат действует на весь диапазон. Для нескольких укажите сроки. Время окончания не включается.'));
       introduction.append(element('li','','C/H рассчитывается по молярному составу горючей части, включая H₂. CO₂, N₂, O₂ и He в него не входят.'));
       const container = element('div'); body.append(container);
+      if (payload.fallback) {
+        const mode = element('input'); mode.type='checkbox'; mode.checked=payload.fallback.enabled;
+        mode.dataset.workbookGas='';
+        const label = element('label','gtu-book-gas-mode');
+        label.append(mode, document.createTextNode('Паспорта нет — использовать данные из книги'));
+        body.prepend(label);
+        const fields = element('section','gtu-book-gas-fields');
+        fields.append(element('p','gtu-book-gas-summary',payload.fallback.summary));
+        const controls = payload.fallback.fields.map(([key,title])=>{
+          const input=element('input','gtu-field'); input.inputMode='decimal'; input.dataset.fallbackGasKey=key;
+          const value=payload.fallback.values[key]; input.value=value==null?'':String(value).replace('.',',');
+          if(key==='methane_percent' && payload.fallback.methane!=null) {
+            input.placeholder=`Из книги · ${String(Number((payload.fallback.methane*100).toPrecision(8))).replace('.',',')} %`;
+          }
+          fields.append(dialogField(title,input));
+          return [key,input];
+        });
+        body.append(fields);
+        gasFallback={mode,fields,controls};
+      }
       const addEntry = data => {
         const section = element('details','gtu-coefficient-group'); section.open = gasEntries.length === 0;
         const title = element('summary'); section.append(title);
@@ -854,6 +875,14 @@
       };
       payload.entries.forEach(addEntry);
       const add=element('button','gtu-action','+ Добавить паспорт'); add.type='button'; add.onclick=()=>addEntry({fields:payload.empty_fields,valid_from:'',valid_until:''}); body.insertBefore(add,container);
+      if (gasFallback) {
+        gasFallback.mode.onchange=()=>{
+          const enabled=gasFallback.mode.checked;
+          introduction.hidden=container.hidden=add.hidden=enabled;
+          gasFallback.fields.hidden=!enabled;
+        };
+        gasFallback.mode.onchange();
+      }
     } else if (payload.kind === 'corrections') {
       const pasteStatus = element('p', 'gtu-caption'); pasteStatus.setAttribute('aria-live','polite');
       body.append(pasteStatus);
@@ -898,6 +927,11 @@
     accept.onclick = () => { if (mappingInputs.some(({factor}) => !factor.reportValidity())) return;
       if (vnaRegressions) { send('dialog', {action:'accept', choices:regressionValues.map(get => get())}); return; }
       if(payload.kind==='gasPassport') {
+        if(gasFallback?.mode.checked) {
+          send('dialog',{action:'accept',withoutPassport:true,
+            fallbackValues:Object.fromEntries(gasFallback.controls.map(([key,input])=>[key,input.value]))});
+          return;
+        }
         const invalid=gasEntries.find(entry=>entry.chError);
         if(invalid){invalid.section.open=true;invalid.status.scrollIntoView({block:'center'});return;}
       }

@@ -386,6 +386,11 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-passport-notes { margin: 0 0 12px; padding-left: 18px; list-style: disc; line-height: 1.5; }
 #desktop .gtu-passport-notes li { margin: 0; padding-left: 2px; }
 #desktop .gtu-passport-notes li::marker { font-weight: 700; }
+#desktop .gtu-book-gas-mode { display:flex; align-items:center; gap:8px; margin:4px 0 12px; }
+#desktop .gtu-book-gas-mode input { accent-color:var(--gtu-text); }
+#desktop .gtu-book-gas-fields { padding:5px; }
+#desktop .gtu-book-gas-fields label { display:grid; gap:4px; margin:10px 0; }
+#desktop .gtu-book-gas-summary { white-space:pre-line; }
 #desktop .gtu-dialog[data-kind="mapping"] { width: min(900px, 100%); }
 #desktop .gtu-dialog[data-kind="corrections"] { width: min(920px, 100%); }
 #desktop .gtu-coefficient-group { padding: 10px 0; border-bottom: 1px solid var(--gtu-border); }

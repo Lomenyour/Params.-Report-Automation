@@ -11,6 +11,7 @@ _FACTORS = (
     ('fuel_temperature', 'температуры топлива', ('tг', 'тг')),
     ('fuel_properties', 'свойств топлива', ('c/h', 'с/н')),
     ('speed', 'частоты вращения', ('n', 'n/n0')),
+    ('tau', 'kτ', ('τ',)),
 )
 CORRECTION_ROLES = {
     f'correction_{key}_{result}': (f'Поправка {label} на {target}', 'о.е.')

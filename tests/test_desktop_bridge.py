@@ -119,7 +119,8 @@ class DesktopBridgeTest(unittest.TestCase):
         c.dispatch('value', json.dumps({'key':'unit','value':'ГТУ-10'}))
         self.assertIsNone(c.last_result)
         self.assertIsNone(c.sensor_mappings)
-        with patch.object(workflow.threading, 'Thread') as thread,patch.object(c,'_ensure_book_mapping',return_value=True):
+        with patch.object(workflow.threading, 'Thread') as thread, patch.object(c,'_ensure_book_mapping',return_value=True), \
+                patch.object(c, '_prepare_gas_profile', return_value=object()):
             c.start_calculation()
         self.assertEqual(thread.call_args.kwargs['args'][-3:-1], ('syz_tec','10'))
         c.calculation_running = False
@@ -230,13 +231,35 @@ class DesktopBridgeTest(unittest.TestCase):
         c.gas_tariff_var.set("9,5")
         c.electricity_tariff_var.set("2400.25")
         c.electricity_cost_var.set("1100")
-        with patch.object(workflow.threading, "Thread") as thread,patch.object(c,'_ensure_book_mapping',return_value=True):
+        gas_profile = object()
+        with patch.object(workflow.threading, "Thread") as thread, patch.object(c,'_ensure_book_mapping',return_value=True), \
+                patch.object(c, '_prepare_gas_profile', return_value=gas_profile):
             c.start_calculation()
         args = thread.call_args.kwargs["args"]
         self.assertEqual(args[4:7], (9.5, 2400.25, 1100.))
         self.assertEqual(args[-3:-1], ("syz_tec", "11"))
         self.assertIs(args[-1],c.book_setup)
+        self.assertIs(thread.call_args.kwargs['kwargs']['gas_profile'], gas_profile)
         self.assertIs(thread.call_args.kwargs["target"].__func__.__code__, workflow.CalculationApp._calculation_worker.__code__)
+
+    def test_missing_passport_warning_precedes_worker_and_can_open_settings(self):
+        self.choose_book()
+        c=self.controller
+        fallback=Mock()
+        fallback.summary.return_value='Qнр — 34,43 МДж/нм³'
+        gas_globals=c._prepare_gas_profile.__func__.__globals__
+        with patch.object(workflow.threading, 'Thread') as thread, patch.object(c,'_ensure_book_mapping',return_value=True), \
+                patch.dict(gas_globals, resolve_passport=Mock(return_value=None),
+                           load_workbook_gas_settings=Mock(return_value=None), read_workbook_gas=Mock(return_value=fallback)), \
+                patch.object(c,'_ask_without_passport',side_effect=[None,False,True]) as ask, \
+                patch.object(c,'review_gas_passport') as review:
+            c.start_calculation()
+            c.start_calculation()
+            thread.assert_not_called()
+            review.assert_called_once()
+            c.start_calculation()
+        self.assertEqual(ask.call_count,3)
+        self.assertIs(thread.call_args.kwargs['kwargs']['gas_profile'],fallback)
 
     def test_import_mode_keeps_sheet_choice_and_manual_tariffs(self):
         self.choose_book()

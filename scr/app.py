@@ -53,6 +53,8 @@ from data_assembly import (
 )
 from station_profiles import get_station_repository, sensor_target_columns, unit_number, StationTariffs
 from gas_passport import resolve_passport, save_passport, passport_entries, gas_values
+from workbook_gas import (WorkbookGas, WorkbookGasSettings, load_workbook_gas_settings,
+                          read_workbook_gas, save_workbook_gas_settings)
 from parameter_mapping import parameter_targets, parameter_for_header, header_unit, unit_conversion, PRESSURE_UNITS, unit_info, canonical_unit, UNIT_CATALOG
 from gas_passport_ui import GasPassportDialog
 from correction_sheet import read_correction_sheet
@@ -614,9 +616,18 @@ class CalculationApp(tk.Tk):
             return
         try:
             passport = resolve_passport(self.selected_file, station.id, turbine)
-            dialog = GasPassportDialog(self, passport, station.id, turbine, station.name)
+            fallback = None
+            if passport is None:
+                settings = load_workbook_gas_settings(self.selected_file, station.id, turbine)
+                fallback = read_workbook_gas(self.selected_file, settings, self.book_setup)
+            dialog = GasPassportDialog(self, passport, station.id, turbine, station.name, fallback=fallback)
             self.wait_window(dialog)
             if dialog.result is None:
+                return
+            if isinstance(dialog.result, WorkbookGasSettings):
+                save_workbook_gas_settings(self.selected_file, station.id, turbine, dialog.result)
+                self._invalidate_results()
+                self._append_log('Сохранён режим расчёта без паспорта газа для выбранной книги и ГТУ.\n')
                 return
             saved = save_passport(dialog.result)
             self._invalidate_results()
@@ -625,6 +636,21 @@ class CalculationApp(tk.Tk):
                 messagebox.showwarning("Состав газа", saved.composition_warning, parent=self)
         except (ValueError, OSError) as error:
             messagebox.showerror("Паспорт газа", str(error), parent=self)
+
+    def _ask_without_passport(self, details):
+        return messagebox.askyesnocancel('Паспорт газа отсутствует', details +
+            '\n\nДа — продолжить расчёт. Нет — открыть настройки газа.', parent=self)
+
+    def _prepare_gas_profile(self, path, station, unit):
+        passport = resolve_passport(path, station, unit)
+        if passport is not None:
+            return passport
+        settings = load_workbook_gas_settings(path, station, unit)
+        fallback = read_workbook_gas(path, settings, self.book_setup)
+        decision = self._ask_without_passport(fallback.summary())
+        if decision is False:
+            self.review_gas_passport()
+        return fallback if decision else None
 
     def _on_mode_changed(self):
         self._invalidate_results()
@@ -850,6 +876,14 @@ class CalculationApp(tk.Tk):
             messagebox.showerror("Ошибка тарифа", str(error), parent=self)
             return
 
+        try:
+            gas_profile = self._prepare_gas_profile(self.selected_file, station.id, turbine.number)
+        except (ValueError, OSError) as error:
+            messagebox.showerror('Паспорт газа', str(error), parent=self)
+            return
+        if gas_profile is None:
+            return
+
         self._clear_log()
         self._invalidate_results()
         self.calculation_running = True
@@ -872,6 +906,7 @@ class CalculationApp(tk.Tk):
                 turbine.number,
                 self.book_setup,
             ),
+            kwargs={'gas_profile': gas_profile},
             daemon=True,
         )
         worker.start()
@@ -904,6 +939,7 @@ class CalculationApp(tk.Tk):
         station_id: str | None = None,
         turbine_number: str | None = None,
         book_setup=None,
+        *, gas_profile=None,
     ):
         writer = QueueWriter(self.output_queue)
         calculation_started = None
@@ -930,9 +966,12 @@ class CalculationApp(tk.Tk):
                 print(f'Подтверждено: {len(book_setup.bindings)} параметров; '
                       f'{len(book_setup.recipes)} выражений из выбранной книги.')
                 correction_profile = None
-                passport = resolve_passport(file_path, station.id, turbine)
+                passport = gas_profile if gas_profile is not None else resolve_passport(file_path, station.id, turbine)
+                from_workbook = isinstance(passport, WorkbookGas)
                 corrections = None
-                if passport is not None:
+                if from_workbook:
+                    print('Расчёт без паспорта газа.\n' + passport.summary())
+                elif passport is not None:
                     for entry in passport_entries(passport):
                         print(f"Паспорт газа: {entry.valid_from or 'весь диапазон'} — {entry.valid_until or 'весь диапазон'}; "
                               f"ρ = {entry.density_kg_per_nm3:g} кг/нм³; Qнр = {entry.q_lower_mj_per_nm3:g} МДж/нм³; "
@@ -945,12 +984,15 @@ class CalculationApp(tk.Tk):
                 else:
                     print("Паспорт газа отсутствует: готовые газозависимые колонки книги сохранены. Для их обновления заполните «Паспорт газа».")
                 print('В экспорт войдёт использованный профиль формул и коэффициентов текущей книги.')
+                if book_setup.empty_corrections:
+                    print('Пропущены полностью пустые поправки — '
+                          + ', '.join(f'{column} «{label}»' for column, label in book_setup.empty_corrections.items()) + '.')
 
                 periods_mod.PERIOD_OVERRIDES = []
                 assembled = None
                 if raw_file_path is not None:
-                    validate_recalculation(book_setup)
-                    plan=book_setup.metadata()['calculation_plan']
+                    validate_recalculation(book_setup, workbook_gas=from_workbook)
+                    plan=book_setup.metadata(workbook_gas=from_workbook, skip_empty=True)['calculation_plan']
                     labels={row['column']:row['header'] or row['column'] for row in book_setup.columns}
                     for title,key in (('Расчётные параметры','targets'),('Зависимые вспомогательные колонки','dependencies'),
                                       ('Расчётные колонки без пересчёта','preserved')):
@@ -1082,7 +1124,10 @@ class CalculationApp(tk.Tk):
                 if passport is not None:
                     # Apply analytical gas values to the accepted date scope.
                     # Import formulas were prepared earlier with their full context.
-                    source["q_lower"] = gas_values(passport, source["date"])["q_lower_mj_per_nm3"]
+                    gas = passport.values(source['date']) if from_workbook else gas_values(passport, source['date'])
+                    source['q_lower'] = gas['q_lower_mj_per_nm3']
+                    if from_workbook:
+                        source.attrs['workbook_gas'] = True
                     rh_data = prepare_rh_data(source)
                     vna_data = prepare_vna_data(source)
 
@@ -1163,7 +1208,10 @@ class CalculationApp(tk.Tk):
                              "contact_names": list(contact_names)},
                 )
                 suffix = "_обновлённые_данные_результаты" if raw_file_path is not None else "_результаты"
-                report_data["gas_passports"] = [entry.to_dict() for entry in passport_entries(passport)] if passport else []
+                report_data["gas_passports"] = ([entry.to_dict() for entry in passport_entries(passport)]
+                                                if passport is not None and not from_workbook else [])
+                if from_workbook:
+                    report_data['gas_without_passport'] = passport.summary().splitlines()
                 snapshot = CalculationSnapshot(
                     data=data_for_export, sections=sections,
                     pressure_chart=PressureChartData(
@@ -1179,7 +1227,7 @@ class CalculationApp(tk.Tk):
                     filename_stem=f"{file_path.stem}{suffix}",
                     correction_sheet=corrections, gas_passport=passport,
                     correction_profile=correction_profile,
-                    book_profile=book_setup.metadata(),
+                    book_profile=book_setup.metadata(workbook_gas=from_workbook, skip_empty=raw_file_path is not None),
                     tariffs_station_id=station.id,
                     station_tariffs=StationTariffs(gas_tariff, electricity_tariff, electricity_cost),
                     vna_regression_summary=regression_summary,

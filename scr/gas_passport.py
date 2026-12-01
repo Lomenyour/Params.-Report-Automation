@@ -258,8 +258,11 @@ def read_book_passport(path, station_id, unit):
             if label and row + 1 < len(frame):
                 matches[label].append(col)
             if text in COMPONENTS:
-                adjacent = frame.iat[row - 1, col] if row else frame.iat[row + 1, col]
-                composition[text] = adjacent
+                adjacent_row = row - 1 if row else row + 1
+                if adjacent_row < len(frame):
+                    adjacent = frame.iat[adjacent_row, col]
+                    if pd.notna(adjacent) and str(adjacent).strip():
+                        composition[text] = adjacent
         if all(matches.values()):
             from itertools import product
             keys = list(matches)
@@ -273,6 +276,8 @@ def read_book_passport(path, station_id, unit):
     if len(nearest) != 1:
         raise ValueError("В книге несколько равнозначных блоков плотность — Qнр — C/H. Заполните паспорт газа вручную.")
     found = nearest[0][2]
+    if any(pd.isna(value) or not str(value).strip() for value in found.values()):
+        return None  # An incomplete legacy block can supply workbook data, without becoming a passport.
     return GasPassport.from_dict({"station_id": station_id, "unit": str(unit),
                                   **found, "components": composition})
 

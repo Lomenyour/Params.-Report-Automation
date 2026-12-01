@@ -68,6 +68,7 @@ SENSOR_ROLES = {'ambient_temperature':'ambient_temperature','relative_humidity':
     'vlo':'vlo','fgo':'fgo','fso':'fso','fto':'fto','fgo_fto':'fgo_fto',
     'exhaust_pressure':'exhaust_pressure','exhaust_temperature':'exhaust_temperature','power_factor':'power_factor'}
 REQUIRED = {'date','t','tkk','vna','p_atm_pa','p_kk_mpa','power','fuel','eta_compressor'}
+GAS_INPUT_ROLES = {'gas_density','gas_c_h','gas_q_mass','q_lower'}
 _CACHE = {}
 _FORMULA_PIECES = re.compile(r'''("(?:[^"]|"")*"|'(?:[^']|'')*')''')
 _RELATIVE_REFERENCE = re.compile(r'(?<![\w!$])(\$?[A-Z]{1,3})([0-9]+)')
@@ -93,9 +94,10 @@ class WorkbookLayout:
     formula_error: str = ''
     embedded_columns: list = field(default_factory=list)
     embedded_owner: tuple | None = None
+    error_columns: set = field(default_factory=set)
 
 
-def _formulas(path, first_sheet, last_row):
+def _formulas(path, first_sheet, last_row, literal_errors=None):
     if path.suffix.lower() not in ('.xlsx','.xlsm','.xltx','.xltm'):
         raise ValueError('Для чтения формул сохраните расчётную книгу в .xlsx или .xlsm. Готовые значения можно анализировать и без формул.')
     ns={'m':'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
@@ -117,6 +119,8 @@ def _formulas(path, first_sheet, last_row):
                 if rn>last_row: break
                 for cell in row.iterfind(cell_tag):
                     formula=cell.find(formula_tag)
+                    if literal_errors is not None and cell.get('t') == 'e':
+                        literal_errors.add(cell.attrib['r'])
                     if formula is None: continue
                     address=cell.attrib['r']; text=formula.text
                     if formula.attrib.get('t')=='shared':
@@ -151,8 +155,9 @@ def read_layout(path):
         valid=pd.to_datetime(values[date_col],errors='coerce').notna() if date_col else pd.Series(True,index=values.index)
         last=header+2+int(np.flatnonzero(valid)[-1]) if valid.any() else len(raw)
         patterns={}
+        literal_errors=set()
         try:
-            for address,rn,text in _formulas(path,book.sheet_names[0],last):
+            for address,rn,text in _formulas(path,book.sheet_names[0],last,literal_errors):
                 if rn<=header+1: continue
                 column=_COLUMN_PREFIX.match(address)[0]
                 if column not in headers: continue
@@ -182,6 +187,11 @@ def read_layout(path):
                 layout.variants.setdefault(column,[]).append(item)
         except ValueError as exc:
             layout.formula_error=str(exc)
+        for address in literal_errors:
+            column=_COLUMN_PREFIX.match(address)[0]
+            offset=int(address[len(column):])-header-2
+            if 0 <= offset < len(valid) and valid.iloc[offset]:
+                layout.error_columns.add(column)
         if PROFILE_SHEET in book.sheet_names and not layout.variants:
             metadata=book.parse(PROFILE_SHEET,header=None)
             if metadata.iat[0,0]==MARKER:
@@ -344,6 +354,10 @@ class BookSetup:
         return {row['role']:row for row in self.columns if row.get('role')}
 
     @property
+    def empty_corrections(self):
+        return {row['column']: row['header'] or row['column'] for row in self.columns if row.get('empty_correction')}
+
+    @property
     def sensor_columns(self):
         result={parameter:self.bindings[role]['column'] for parameter,role in SENSOR_ROLES.items()
                 if role in self.bindings and self.bindings[role]['kind']=='measured'}
@@ -397,23 +411,40 @@ class BookSetup:
             if key in source: summary['отрицательные '+key]=int((working & (source[key]<0)).sum())
         return summary
 
-    def metadata(self):
+    def metadata(self, *, workbook_gas=False, skip_empty=False):
         headers=self.import_headers({row['column']:row['header'] for row in self.columns})
         columns=[{**row,'source_header':row['header'],'header':headers[row['column']]} for row in self.columns]
-        model,column_ids,source_ids=compile_model(columns,self.recipes,self.constants,self.header_row+2)
+        active,recipes=self._calculation_inputs(workbook_gas)
+        effective=[{**row,'kind':source['kind']} for row,source in zip(columns,active)]
+        scope=calculation_scope(effective,recipes)
+        model,column_ids,source_ids=compile_model(effective,{key:recipes[key] for key in scope['calculated']},
+                                                 self.constants,self.header_row+2,skip_empty=skip_empty)
         return {'schema_version':1,'station':self.station,'unit':self.unit,'columns':columns,
                 'recipes':self.recipes,'constants':self.constants,'calculation_model':model.to_dict(),
                 'source_bindings':{'columns':column_ids,'coefficients':source_ids},
-                'calculation_plan':calculation_scope(columns,self.recipes)}
+                'calculation_plan':scope}
+
+    def _calculation_inputs(self, workbook_gas):
+        if not workbook_gas:
+            return self.columns, self.recipes
+        # In this mode the date-dependent gas fields are inputs to the graph.
+        gas_columns = {row['column'] for row in self.columns if row['role'] in GAS_INPUT_ROLES}
+        columns = [{**row, 'kind': 'measured'} if row['column'] in gas_columns else row for row in self.columns]
+        return columns, {key: value for key, value in self.recipes.items() if key not in gas_columns}
 
     def recalculate(self,values,*,passport=None,changed_dates=None):
+        from workbook_gas import WorkbookGas
+
+        workbook_gas=isinstance(passport,WorkbookGas)
+        columns,base_recipes=self._calculation_inputs(workbook_gas)
         overrides={}
-        scope=calculation_scope(self.columns,self.recipes)
-        recipes={key:copy.deepcopy(self.recipes[key]) for key in scope['calculated']}
+        scope=calculation_scope(columns,base_recipes)
+        recipes={key:copy.deepcopy(base_recipes[key]) for key in scope['calculated']}
         constants=dict(self.constants)
         if passport is not None:
             from gas_passport import gas_values
-            gas=gas_values(passport,values[self.bindings['date']['column']])
+            dates=values[self.bindings['date']['column']]
+            gas=passport.values(dates) if workbook_gas else gas_values(passport,dates)
             for role,key in (('gas_density','density_kg_per_nm3'),('gas_c_h','carbon_hydrogen_ratio'),('q_lower','q_lower_mj_per_nm3')):
                 if role in self.bindings: overrides[self.bindings[role]['column']]=np.asarray(gas[key])
             if 'gas_q_mass' in self.bindings:
@@ -423,22 +454,36 @@ class BookSetup:
                     recipe['node'][3]=['constant','Паспорт газа','density']
                     constants['Паспорт газа!density']=gas['density_kg_per_nm3']
         mask=None if changed_dates is None else pd.DatetimeIndex(pd.to_datetime(values[self.bindings['date']['column']])).isin(changed_dates)
-        model,column_ids,_=compile_model(self.columns,recipes,constants,self.header_row+2)
+        model,column_ids,_=compile_model(columns,recipes,constants,self.header_row+2,skip_empty=True)
         order=model.execution_order([column_ids[key] for key in recipes])
         frame=values.rename(columns=column_ids)
         evaluator=model.evaluator(frame,{column_ids[key]:value for key,value in overrides.items()},mask)
         diagnostics={}
         used={ref[1] for recipe in recipes.values() if recipe['node'] for ref in references(recipe['node'],'data')}
-        for column in sorted(used-set(recipes)):
+        for column in sorted(used-set(recipes)-self.empty_corrections.keys()):
             if column in values and column not in overrides:
                 missing=~np.isfinite(pd.to_numeric(values[column],errors='coerce').to_numpy(dtype=float))
                 count=int((missing & evaluator.base_mask).sum())
                 if count: diagnostics['Нет входного значения '+column]=count
         calculated={}
         source_columns={identifier:column for column,identifier in column_ids.items()}
+        missing_gas={column_ids[column]:~np.isfinite(value) for column,value in overrides.items()} if workbook_gas else {}
         for identifier in order:
             column=source_columns[identifier];recipe=recipes[column]
             result=evaluator.column(identifier)
+            if workbook_gas:
+                missing=np.zeros(len(values),dtype=bool)
+                if recipe.get('gas_density_conversion'):
+                    missing |= ~np.isfinite(gas['density_kg_per_nm3'])
+                for _,dependency,offset in references(model.recipes[identifier]['node'],'data'):
+                    if dependency in missing_gas:
+                        unavailable=missing_gas[dependency]
+                        missing |= pd.Series(unavailable).shift(-offset, fill_value=True).to_numpy() if offset else unavailable
+                if missing.any():
+                    result=np.where(missing,np.nan,result)
+                    missing_gas[identifier]=missing
+                    count=int((missing & evaluator.base_mask).sum())
+                    if count: diagnostics['Нет газовых данных для '+column]=count
             # Every-second-row summaries keep the workbook's established phase.
             step=recipe.get('step') or 1; phase=recipe.get('phase') or 0
             if step>1:
@@ -461,6 +506,8 @@ class BookSetup:
 def calculation_recipes(layout, columns):
     """Shared selection for confirmation, formula preview and exported profiles."""
     columns=copy.deepcopy(columns);recipes={}
+    date_col=next((row['column'] for row in columns if row['role']=='date'),None)
+    dated=(pd.to_datetime(layout.values[date_col],errors='coerce').notna() if date_col is not None else None)
     for row in columns:
         col=row['column'];role=row.get('role','');kind=row['kind']
         variants=column_variants(layout,col,role)
@@ -479,6 +526,13 @@ def calculation_recipes(layout, columns):
         row.pop('formula_error',None)
         if variants and all(item.get('error') for item in variants):
             row['formula_error']=variants[0]['error']
+        row.pop('empty_correction',None)
+        is_correction=role in CORRECTION_ROLES or (not role and correction_role(layout.headers[col]))
+        if (is_correction and not variants and not layout.formula_error and col not in layout.error_columns
+                and dated is not None and dated.any()):
+            values=layout.values.loc[dated,col]
+            if values.isna().all() or values.fillna('').astype(str).str.strip().eq('').all():
+                row['empty_correction']=True
         row.pop('excluded_calculation',None)
     excluded={col for col,h in layout.headers.items() if any(word in clean(h) for word in ('недовыработка','перерасход'))}
     service={row['column'] for row in columns if row['role'] in ('date','hours_input')}
@@ -556,36 +610,41 @@ def confirm(layout,station,unit,rows,*,save=True):
     return setup
 
 
-def validate_recalculation(setup):
-    scope=calculation_scope(setup.columns,setup.recipes)
+def validate_recalculation(setup, *, workbook_gas=False):
+    columns,recipes=setup._calculation_inputs(workbook_gas)
+    scope=calculation_scope(columns,recipes)
+    active={key:recipes[key] for key in scope['calculated']}
     needed=set(scope['targets'])|set(scope['calculated'])
-    needed.update(ref[1] for recipe in setup.recipes.values() if recipe['node']
+    needed.update(ref[1] for recipe in active.values() if recipe['node']
                   for ref in references(recipe['node'],'data'))
-    for row in setup.columns:
+    for row in columns:
         if row['column'] not in needed: continue
         if row.get('formula_conflict') and row['kind']=='computed':
             if row.get('formula_error'):
                 raise ValueError(f"Колонка {row['column']}: {row['formula_error']}")
             raise ValueError('Колонка '+row['column']+': разные формулы встречаются одинаково часто. Уточните основную зависимость в исходной книге.')
-        if row['role'] in CORRECTION_ROLES and row['column'] not in setup.recipes:
+        if row['role'] in CORRECTION_ROLES and row['column'] not in recipes and not row.get('empty_correction'):
             raise ValueError('Для поправки '+ROLES[row['role']][0]+' ('+row['column']+') нет формулы или подтверждённой полной постоянной колонки.')
-    for column,recipe in setup.recipes.items():
+    for column,recipe in active.items():
         if recipe.get('error') or recipe.get('node') is None:
             raise ValueError(f"Колонка {column}: {recipe.get('error') or 'нет поддерживаемой формулы'}")
         for reference in references(recipe['node'],'constant'):
             key=reference[1]+'!'+reference[2]
-            if key not in setup.constants: raise ValueError('В текущей книге отсутствует коэффициент '+key)
+            # The graph compiler checks whether a blank fixed correction can be omitted.
+            if (key not in setup.constants and not (reference[1]=='Данные'
+                    and _COLUMN_PREFIX.match(reference[2])[0] in setup.empty_corrections)):
+                raise ValueError('В текущей книге отсутствует коэффициент '+key)
         for reference in references(recipe['node'],'data'):
-            row=next((r for r in setup.columns if r['column']==reference[1]),None)
+            row=next((r for r in columns if r['column']==reference[1]),None)
             if row is None:
                 raise ValueError(f"Для {column} не найден входной столбец {reference[1]}.")
-            if row and row['kind']=='computed' and row['role'] not in ('date','hours_input') and row['column'] not in setup.recipes:
+            if (row and row['kind']=='computed' and row['role'] not in ('date','hours_input')
+                    and row['column'] not in recipes and not row.get('empty_correction')):
                 raise ValueError(f"Для {column} нужна неподдерживаемая формула {row['column']}.")
-    passport_roles={'gas_density','gas_c_h','gas_q_mass','q_lower'}
     for role,row in setup.bindings.items():
         required=role in ('power','fuel','fuel_specific','eta_compressor') or (
-            row['kind']=='computed' and role not in passport_roles)
-        if required and row['column'] not in setup.recipes:
+            row['kind']=='computed' and role not in GAS_INPUT_ROLES)
+        if required and row['column'] not in recipes and not row.get('empty_correction'):
             raise ValueError('Для новых строк нет формулы: '+ROLES[role][0]+'. Нужна книга с формулами либо встроенным профилем расчёта.')
-    model,column_ids,_=compile_model(setup.columns,setup.recipes,setup.constants,setup.header_row+2)
+    model,column_ids,_=compile_model(columns,active,setup.constants,setup.header_row+2,skip_empty=True)
     model.execution_order([column_ids[key] for key in scope['calculated']])

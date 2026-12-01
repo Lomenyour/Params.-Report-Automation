@@ -156,6 +156,13 @@ def add_gtu_efficiency(data):
         )
         for row in result.itertuples(index=False)
     ]
+    if result.attrs.get('workbook_gas'):
+        # A workbook without an official passport may lack a usable input.
+        # The legacy zero placeholder cannot be used as a regression sample.
+        unavailable=(result['eta_gtu'] == 0) & result['power'].ne(0)
+        for key in ('fuel', 'gas_temperature', 'gas_pressure', 'q_lower'):
+            unavailable |= (~np.isfinite(result[key])) if key in result else True
+        result.loc[unavailable, 'eta_gtu'] = np.nan
     return result
 
 

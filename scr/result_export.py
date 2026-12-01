@@ -13,7 +13,7 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import column_index_from_string, get_column_letter
 
 from data_assembly import AssembledData
 from data_loader import _find_header_row
@@ -302,7 +302,16 @@ def save_result_workbook(
         _write_tables_sheet(book, sections)
         write_pressure_sheet(book, *layout, pressure_chart)
         from correction_sheet import write_correction_sheet
-        write_correction_sheet(book, correction_sheet, gas_passport, correction_profile)
+        from workbook_gas import WorkbookGas, write_workbook_gas
+        fallback = isinstance(gas_passport, WorkbookGas)
+        write_correction_sheet(book, correction_sheet, None if fallback else gas_passport, correction_profile)
+        if fallback:
+            if isinstance(data, AssembledData):
+                dates = data.values.index
+            else:
+                date_column = next(row['column'] for row in book_profile['columns'] if row['role'] == 'date')
+                dates = data.values.iloc[data.header_row + 1:, column_index_from_string(date_column) - 1]
+            write_workbook_gas(book, gas_passport, dates)
         if book_profile is not None:
             import json
             from workbook_profile import PROFILE_SHEET, MARKER

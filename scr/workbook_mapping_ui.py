@@ -97,6 +97,8 @@ def dialog_payload(layout, rows):
     needed.update(ref[1] for recipe in recipes.values() if recipe['node']
                   for ref in references(recipe['node'],'data'))
     warnings=[layout.formula_error] if layout.formula_error else []
+    empty=[row['column'] for row in columns if row.get('empty_correction')]
+    if empty: warnings.append('Полностью пустые поправки — '+', '.join(empty)+'.')
     conflicts=[row['column'] for row in rows if row.get('formula_conflict') and row['column'] in needed]
     if conflicts: warnings.append('Нет единственной основной формулы: '+', '.join(conflicts)+'. Уточните выражения в книге перед импортом.')
     changed=[row['column'] for row in rows if row.get('changed') and row['column'] in needed]

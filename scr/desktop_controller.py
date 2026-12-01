@@ -37,6 +37,7 @@ from compressor_preview import render_compressor_preview
 from pressure_probe import pressure_probe_payload
 from time_axis import DateValidationError
 from vna_regression import VNARegressionChoice
+from workbook_gas import FIELDS as FALLBACK_GAS_FIELDS, WorkbookGasSettings
 
 
 # Это те же code objects, что и у проверенного сценария. Меняется только
@@ -49,7 +50,7 @@ WORKFLOW_METHODS = (
     "choose_raw_file", "review_mapping", "start_calculation", "_parse_tariff",
     "_calculation_worker", "_poll_output", "_periods_text", "_format_cell", "review_gas_passport", "review_corrections",
     "_build_vna_overview", "_show_results", "generate_excel_report",
-    "generate_word_report", "_start_export", "_export_worker", "_show_export_result",
+    "generate_word_report", "_start_export", "_export_worker", "_show_export_result", "_prepare_gas_profile",
 )
 
 
@@ -329,17 +330,26 @@ class EventsDialog(Dialog):
 
 
 class GasPassportDialog(Dialog):
-    def __init__(self, parent, passport, station_id, unit, station_name):
+    def __init__(self, parent, passport, station_id, unit, station_name, *, fallback=None):
         super().__init__(parent, {"kind": "gasPassport", "title": f"Паспорт газа — {station_name} ГТ-{unit}",
                                   "entries": history_rows(passport), "empty_fields": passport_fields(None),
                                   'ch_model':ch_model(),
                                   "warning": passport.composition_warning if passport else ""})
         self.station_id, self.unit = station_id, unit
+        if fallback is not None:
+            self.payload['fallback'] = {'enabled': fallback.settings is not None,
+                'values': asdict(fallback.settings or WorkbookGasSettings()),
+                'fields': FALLBACK_GAS_FIELDS,
+                'methane': fallback.components.get('Methane'), 'summary': fallback.summary()}
 
     def accept(self, payload):
         try:
-            self.result = (history_from_rows(payload["entries"], self.station_id, self.unit) if "entries" in payload
-                           else passport_from_fields(payload.get("values", {}), self.station_id, self.unit))
+            if payload.get('withoutPassport') and 'fallback' in self.payload:
+                self.result = WorkbookGasSettings.from_fields(payload.get('fallbackValues', {}))
+            elif 'entries' in payload:
+                self.result = history_from_rows(payload['entries'], self.station_id, self.unit)
+            else:
+                self.result = passport_from_fields(payload.get('values', {}), self.station_id, self.unit)
         except ValueError as error:
             self.controller.messages.showerror("Паспорт газа", str(error))
             return
@@ -481,6 +491,20 @@ class DesktopController(QObject):
         if self.closed: raise RuntimeError('Окно закрыто во время чтения книги.')
         if 'error' in result: raise result['error']
         return result['value']
+
+    def _ask_without_passport(self, details):
+        dialog = QMessageBox(QMessageBox.Icon.Warning, 'Паспорт газа отсутствует', details, parent=self.window)
+        proceed = dialog.addButton('Продолжить расчёт', QMessageBox.ButtonRole.AcceptRole)
+        settings = dialog.addButton('Паспорт газа', QMessageBox.ButtonRole.ActionRole)
+        cancel = dialog.addButton('Отмена', QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() is proceed:
+            return True
+        if dialog.clickedButton() is settings:
+            return False
+        return None
 
     def publish_state(self):
         self._dirty = False

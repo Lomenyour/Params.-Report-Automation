@@ -13,6 +13,7 @@ from openpyxl.chart.axis import NumericAxis
 from openpyxl.utils.datetime import from_excel
 
 from compressor_degradation_chart import _chart_criteria, _date_scale, _value_scale
+from chart_text import apply_figure_font
 
 
 def compressor_preview_figure(plot):
@@ -72,6 +73,7 @@ def compressor_preview_figure(plot):
     axis.text(middle, low + (high-low)*.90, _chart_criteria(plot), ha='center', va='center',
               fontsize=12, fontweight='bold', bbox=box)
     figure.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5, .015), ncol=2, fontsize=16)
+    apply_figure_font(figure)
     return figure
 
 

@@ -368,7 +368,8 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog-actions { flex-shrink: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 #desktop .gtu-dialog p { line-height: 1.6; }
 #desktop .gtu-dialog[data-kind="periodEvents"] { width:min(460px,100%); }
-#desktop .gtu-period-event-form, #desktop .gtu-period-event-form label { display:grid; gap:6px; }
+#desktop .gtu-dialog[data-kind="periodEvents"] .gtu-dialog-body { padding:5px; }
+#desktop .gtu-period-event-form, #desktop .gtu-period-event-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
 #desktop .gtu-period-event-form { gap:12px; }
 #desktop .gtu-period-event-form label[hidden] { display:none; }
 #desktop .gtu-period-event-form button { justify-self:end; }

@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 # потому что нужна и RH_raschet, и VNA_full.
 import periods as periods_mod
 from pressure_probe import attach_pressure_probe
+from chart_text import apply_figure_font
 from periods import (
     LOW_POWER,
     build_periods,
@@ -587,6 +588,7 @@ def plot_pressure_drops(df, periods_df, show=True):
                     annotation_clip=False
                 )
 
+    apply_figure_font(fig)
     fig.tight_layout()
     attach_pressure_probe(fig, ax, df)
     if show:
@@ -1636,12 +1638,12 @@ def plot_selected_windows(df, results, show=True):
         # ПОДПИСИ
         # ====================================================
 
-        ax.set_xlabel("Приведённая мощность, МВт", fontsize=16, fontfamily="Times New Roman")
-        ax.set_ylabel("Приведённый расход газа, нм³/ч", fontsize=16, fontfamily="Times New Roman")
+        ax.set_xlabel("Приведённая мощность, МВт", fontsize=16)
+        ax.set_ylabel("Приведённый расход газа, нм³/ч", fontsize=16)
 
         ax.set_title(
             f"Период {period} — расходная характеристика, вариант №{rank}",
-            fontsize=10, fontfamily="Times New Roman"
+            fontsize=10
         )
 
         # ====================================================
@@ -1655,7 +1657,7 @@ def plot_selected_windows(df, results, show=True):
         ):
             text = f"{title} состояние {date:%d.%m.%Y}\n{rh_equation('B', k, b)}"
             boxes[prefix] = ax.text(x, y, text,
-                transform=ax.transAxes, va="top", fontsize=10, fontfamily="Times New Roman",
+                transform=ax.transAxes, va="top", fontsize=10,
                 bbox=dict(boxstyle="square,pad=0.3", facecolor="white", edgecolor=color))
         annotations.append((ax, result, boxes, (float(all_power.min()), float(all_power.max()))))
 
@@ -1665,7 +1667,7 @@ def plot_selected_windows(df, results, show=True):
         )
 
         ax.tick_params(labelsize=16)
-        ax.legend(prop={"family": "Times New Roman", "size": 16}, loc="lower right")
+        ax.legend(fontsize=16, loc="lower right")
 
     # ========================================================
     # ГАСИМ НЕИСПОЛЬЗОВАННЫЕ ЯЧЕЙКИ СЕТКИ
@@ -1674,6 +1676,7 @@ def plot_selected_windows(df, results, show=True):
     for ax in flat_axes[n:]:
         ax.axis("off")
 
+    apply_figure_font(fig)
     fig.tight_layout()
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()

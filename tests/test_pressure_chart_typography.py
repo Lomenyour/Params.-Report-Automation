@@ -65,12 +65,17 @@ class PressureChartTypographyTest(unittest.TestCase):
     def test_gui_fso_does_not_change_existing_curve_colors_or_input_values(self):
         from RH_raschet import plot_pressure_drops
         import matplotlib.pyplot as plt
+        from matplotlib.text import Text
         values=pd.DataFrame({'date':pd.date_range('2026-01-01',periods=2,freq='30min'),
                              'fgo':[10.,11.],'fto':[20.,21.]})
         periods=pd.DataFrame(columns=['period','date_start','date_end'])
         previous=plot_pressure_drops(values,periods,show=False)
         values['fso']=[30.,31.];before=values.copy(deep=True)
         updated=plot_pressure_drops(values,periods,show=False)
+        updated.canvas.draw()
+        labels = [item for item in updated.findobj(Text) if item.get_visible() and item.get_text()]
+        self.assertTrue(labels)
+        self.assertTrue(all(item.get_fontfamily() == ["Times New Roman"] for item in labels))
         old={line.get_label():line.get_color() for line in previous.axes[0].lines}
         new={line.get_label():line.get_color() for line in updated.axes[0].lines}
         for title,color in old.items():self.assertEqual(new[title],color)

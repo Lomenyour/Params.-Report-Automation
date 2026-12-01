@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 
 from CoolProp.CoolProp import PropsSI
+from chart_text import apply_figure_font
 
 # Разбивка на периоды — общая логика, живёт в scr/periods.py.
 import periods as periods_mod
@@ -481,6 +482,7 @@ def analyze_period(df, period_number, show_plot=True):
     plt.title("Распределение времени работы ГТУ по положению VNA")
     plt.xticks(np.arange(0, 101, 5))
     plt.grid(axis="y", alpha=0.3)
+    apply_figure_font(figure)
     plt.tight_layout()
     if show_plot:
         plt.show()

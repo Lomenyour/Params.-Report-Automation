@@ -65,6 +65,7 @@ from workbook_mapping_ui import BookMappingDialog, BookCorrectionsDialog
 from pressure_chart import PressureChartData
 from chart_events import ChartEvent, load_chart_events, save_chart_events
 from chart_events_ui import ChartEventsDialog
+from chart_text import apply_figure_font
 from ui_theme import build_widgets, configure_theme, show_empty_states, update_status
 from calculation_snapshot import CalculationSnapshot
 from reporting import (
@@ -1544,6 +1545,7 @@ class CalculationApp(tk.Tk):
             if periods_df is not None and index < len(periods_df):
                 period_number = int(periods_df.iloc[index]["period"])
                 ax.set_title(f"ВНА — период {period_number}", fontsize=11)
+        apply_figure_font(overview)
         overview.subplots_adjust(hspace=0.18, top=0.98, bottom=0.02)
         return overview
 

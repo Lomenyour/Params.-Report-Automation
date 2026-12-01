@@ -18,16 +18,25 @@ from openpyxl.drawing.text import (
 
 FONT_SIZE = 1600  # DrawingML: сотые доли пункта, то есть 16 пт.
 LABEL_SIZE = 1000
+CHART_FONT = "Times New Roman"
 _PARAMETERS = re.compile(
     r"ΔP(?:ВЛО|ФГО\+ФТО|ФГО|ФСО|ФТО)|αВНА|NГТУ|Nгту|Nприв|bприв|ηГТУ|Nакт|tнк|Pнк|ηoi|πк|Bчист|Bзагр"
 )
+
+
+def apply_figure_font(figure):
+    """Apply the chart font before the layout measures text and tick labels."""
+    from matplotlib.text import Text
+
+    for element in figure.findobj(Text):
+        element.set_fontfamily(CHART_FONT)
 
 
 @lru_cache(maxsize=256)
 def _text_size(text, size, bold):
     from matplotlib.font_manager import FontProperties
     from matplotlib.textpath import TextPath
-    font = FontProperties(family="Times New Roman", weight="bold" if bold else "normal")
+    font = FontProperties(family=CHART_FONT, weight="bold" if bold else "normal")
     lines = text.split("\n")
     width = max((TextPath((0, 0), line, size=size/100, prop=font).get_extents().width
                  for line in lines if line), default=0)
@@ -48,7 +57,7 @@ def rich_text(text, *, size=FONT_SIZE, bold=False, centered=False):
         return CharacterProperties(
             sz=round(size * 0.75) if subscript else size,
             b=bold, solidFill="000000", baseline=-25000 if subscript else 0,
-            latin=DrawingFont(typeface="Times New Roman"),
+            latin=DrawingFont(typeface=CHART_FONT),
         )
 
     paragraphs = []

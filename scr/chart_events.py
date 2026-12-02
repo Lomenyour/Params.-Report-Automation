@@ -12,7 +12,17 @@ import tempfile
 import pandas as pd
 
 
-PERIOD_EVENT_PRESETS = ("Замена СФ", "On-line промывка", "Замена ФТО")
+PERIOD_EVENT_PRESETS = (
+    "off-line промывка",
+    "Замена СФ",
+    "Замена ВЛО",
+    "Замена ФГО",
+    "Замена ФТО",
+    "Замена ФСО",
+    "Монтаж противомоскитных сеток",
+    "Демонтаж противомоскитных сеток",
+    "Очистка ТО",
+)
 
 
 @dataclass(frozen=True)

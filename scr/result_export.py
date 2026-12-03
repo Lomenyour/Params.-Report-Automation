@@ -17,6 +17,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 
 from data_assembly import AssembledData
 from data_loader import _find_header_row
+from excel_chart_shapes import save_workbook_with_chart_shapes
 from pressure_chart import PressureChartData, write_pressure_sheet
 from time_axis import normalize_half_hour_dates
 
@@ -322,7 +323,7 @@ def save_result_workbook(
             profile_sheet.sheet_state='hidden'
         with tempfile.NamedTemporaryFile(prefix=".gtu_result_", suffix=".xlsx", dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
-        book.save(temporary)
+        save_workbook_with_chart_shapes(book, temporary)
         os.replace(temporary, path)
     finally:
         for sheet in book.worksheets:

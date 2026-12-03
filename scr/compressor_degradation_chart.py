@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-import re
 from numbers import Integral
 
 import numpy as np
@@ -11,23 +10,22 @@ import pandas as pd
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.chart import Reference, ScatterChart, Series
 from openpyxl.chart.axis import ChartLines, NumericAxis
-from openpyxl.chart.data_source import AxDataSource, NumData, NumDataSource, NumVal
-from openpyxl.chart.label import DataLabel, DataLabelList
+from openpyxl.chart.data_source import NumData, NumVal
 from openpyxl.chart.legend import LegendEntry
 from openpyxl.chart.layout import Layout, ManualLayout
-from openpyxl.chart.series import SeriesLabel, XYSeries
 from openpyxl.chart.shapes import GraphicalProperties
 from openpyxl.chart.text import RichText
 from openpyxl.chart.trendline import Trendline
-from openpyxl.drawing.line import LineEndProperties, LineProperties
+from openpyxl.drawing.line import LineProperties
 from openpyxl.drawing.text import (
     CharacterProperties, Font as DrawingFont, Paragraph, ParagraphProperties,
-    RegularTextRun, RichTextProperties,
+    RichTextProperties,
 )
 from openpyxl.utils.datetime import to_excel
 from openpyxl.styles import Alignment, Font, PatternFill
-from chart_text import FONT_SIZE, RichDataLabel, fitted_label_layout
+from chart_text import FONT_SIZE, fitted_label_layout, label_series, rich_text
 from chart_layout import cell_anchor, cell_size_points
+from excel_chart_shapes import ChartShapes
 
 DATA_COLUMNS = (
     ("date", "Дата"), ("vna", "ВНА, %"), ("t", "tнк, °C"),
@@ -36,6 +34,7 @@ DATA_COLUMNS = (
 )
 CHART_ROWS = 40
 LABEL_SIZE = 1400
+TREND_END_NAMES = ("Начало трендов", "Конец трендов")
 
 
 @dataclass
@@ -54,6 +53,30 @@ class CompressorPlot:
     @property
     def pair_rank(self):
         return int(self.top.get("rank", 1))
+
+
+@dataclass(frozen=True)
+class CompressorTrendEnd:
+    date: pd.Timestamp
+    eta: float
+    pi_k: float
+
+
+def compressor_trend_ends(plot):
+    """Evaluate both plotted regressions at the first and last visible timestamps."""
+    dates = plot.points["date"]
+    first, last = dates.min(), dates.max()
+    if not first < last:
+        return ()
+    day = pd.Timedelta(days=1)
+    days = (dates - first) / day
+    slope, intercept = np.polyfit(days, plot.points[["eta", "pi_k"]].to_numpy(dtype=float), 1)
+    first_eta, first_pi = intercept
+    last_eta, last_pi = slope * ((last - first) / day) + intercept
+    return (
+        CompressorTrendEnd(first, float(first_eta), float(first_pi)),
+        CompressorTrendEnd(last, float(last_eta), float(last_pi)),
+    )
 
 
 def selected_compressor_pairs(top10_results, pair_ranks=None):
@@ -245,7 +268,7 @@ def _series(sheet, plot, key, title, color, *, trend=False):
     series.marker.size = 3
     series.marker.graphicalProperties.solidFill = color
     series.marker.graphicalProperties.line.solidFill = color
-    if trend and len(plot.points) > 1:
+    if trend:
         metric = "КПД" if key == "eta" else "Степень сжатия"
         series.trendline = Trendline(
             trendlineType="linear", name=f"Линейная ({metric})",
@@ -267,46 +290,10 @@ def _text(size=FONT_SIZE, *, bold=False, centered=False):
     )
 
 
-def _rich_text(text, *, size=LABEL_SIZE, bold=True, centered=True):
-    def properties(*, subscript=False):
-        return CharacterProperties(
-            sz=round(size * 0.75) if subscript else size,
-            b=bold, solidFill="000000", baseline=-25000 if subscript else 0,
-            latin=DrawingFont(typeface="Times New Roman"),
-        )
-
-    paragraphs = []
-    for line in text.split("\n"):
-        runs = []
-        position = 0
-        for match in re.finditer(r"tнк|Pнк|ηoi|πк", line):
-            runs.append(RegularTextRun(rPr=properties(), t=line[position:match.start()] + match[0][0]))
-            runs.append(RegularTextRun(rPr=properties(subscript=True), t=match[0][1:]))
-            position = match.end()
-        if position < len(line) or not runs:
-            runs.append(RegularTextRun(rPr=properties(), t=line[position:]))
-        paragraphs.append(Paragraph(
-            pPr=ParagraphProperties(algn="ctr" if centered else None, defRPr=properties()),
-            r=runs, endParaRPr=properties(),
-        ))
-    return RichText(bodyPr=RichTextProperties(wrap="none", spcFirstLastPara=False), p=paragraphs)
-
-
-class _RichDataLabel(DataLabel):
-    """openpyxl 3.1 не описывает c:tx; добавляем штатный rich text Excel."""
-    def __init__(self, text, layout=None):
-        super().__init__(idx=0, dLblPos="ctr", showSerName=False, showVal=False, showCatName=False)
-        self.text = text
-        self.layout = layout
-
-    def to_tree(self, tagname=None, idx=None, namespace=None):
-        return RichDataLabel(self.text, bold=True, size=LABEL_SIZE, layout=self.layout).to_tree(tagname, idx, namespace)
-
-
 def _format_axis(axis, title):
     axis.delete = False
     axis.title = title
-    axis.title.tx.rich = _rich_text(title, size=FONT_SIZE, centered=False)
+    axis.title.tx.rich = rich_text(title, size=FONT_SIZE, bold=True)
     axis.title.txPr = _text(bold=True)
     axis.txPr = _text()
     axis.tickLblPos = "nextTo"
@@ -315,9 +302,10 @@ def _format_axis(axis, title):
     )
 
 
-def _value_scale(axis, values, *, upper=False):
-    """Читаемая шкала по всем точкам, включая постоянные ряды."""
-    low, high = float(values.min()), float(values.max())
+def _value_scale(axis, values, *, upper=False, trend_values=()):
+    """Вмещает измерения и значения регрессии на её концах."""
+    low = min((float(values.min()), *trend_values))
+    high = max((float(values.max()), *trend_values))
     divisions = 6 if upper else 5
     span = max(float(divisions), 5 * (high - low))
     raw_step = max(1., span / divisions)
@@ -336,7 +324,7 @@ def _value_scale(axis, values, *, upper=False):
 
 
 def _date_scale(axis, dates):
-    first, last = dates.iloc[[0, -1]]
+    first, last = dates.min(), dates.max()
     padding = max(pd.Timedelta(days=1), (last - first) * .1)
     axis.scaling.min = to_excel((first - padding).to_pydatetime())
     axis.scaling.max = to_excel((last + padding).to_pydatetime())
@@ -346,65 +334,44 @@ def _date_scale(axis, dates):
     axis.minorUnit = axis.majorUnit / 5
 
 
-def _annotation(points, text, *, label=False, layout=None):
-    series = XYSeries(
-        tx=SeriesLabel(v=text),
-        xVal=AxDataSource(numLit=NumData(ptCount=len(points), pt=[
-            NumVal(idx=index, v=to_excel(pd.Timestamp(date).to_pydatetime()))
-            for index, (date, _) in enumerate(points)
-        ])),
-        yVal=NumDataSource(numLit=NumData(ptCount=len(points), pt=[
-            NumVal(idx=index, v=float(value))
-            for index, (_, value) in enumerate(points)
-        ])),
-    )
-    series.marker.symbol = "none"
-    if label:
-        series.graphicalProperties.line.noFill = True
-        series.dLbls = DataLabelList(
-            dLbl=[_RichDataLabel(text, layout)],
-            showSerName=False, showVal=False, showCatName=False,
-            showLegendKey=False, dLblPos="ctr", txPr=_text(LABEL_SIZE, bold=True, centered=True),
-            spPr=GraphicalProperties(
-                solidFill="FFFFFF", ln=LineProperties(solidFill="000000", w=12700),
-            ),
-        )
-        series.dLbls.txPr.bodyPr.wrap = "none"
-        series.dLbls.txPr.bodyPr.spAutoFit = True
-    else:
-        series.graphicalProperties.line.solidFill = "000000"
-        series.graphicalProperties.line.width = 12700
-        series.graphicalProperties.line.headEnd = LineEndProperties(type="triangle", w="sm", len="sm")
-        series.graphicalProperties.line.tailEnd = LineEndProperties(type="triangle", w="sm", len="sm")
-    return series
+def _add_annotations(chart, secondary, plot, chart_size, ends):
+    area = chart.layout.manualLayout
 
+    def chart_x(moment):
+        scale = chart.x_axis.scaling
+        fraction = (to_excel(moment.to_pydatetime()) - scale.min) / (scale.max - scale.min)
+        return area.x + area.w * fraction
 
-def _add_annotations(chart, secondary, plot, chart_size):
+    def chart_y(axis, value):
+        scale = axis.scaling
+        return area.y + area.h * (scale.max - value) / (scale.max - scale.min)
+
+    def label_layout(text, moment, fraction):
+        center = chart_x(moment), area.y + area.h * (1 - fraction)
+        return fitted_label_layout(text, chart_size, center, size=LABEL_SIZE)
+
+    dates = plot.points["date"]
+    middle = dates.min() + (dates.max() - dates.min()) / 2
+    criteria = _chart_criteria(plot)
     low, high = chart.y_axis.scaling.min, chart.y_axis.scaling.max
-    other_low, other_high = secondary.y_axis.scaling.min, secondary.y_axis.scaling.max
-    def layout(text, moment, fraction):
-        x = (to_excel(pd.Timestamp(moment).to_pydatetime()) - chart.x_axis.scaling.min) / (chart.x_axis.scaling.max-chart.x_axis.scaling.min)
-        return fitted_label_layout(text,chart_size,(.09+.81*x,.04+.80*(1-fraction)))
-    for suffix in ("1", "2"):
-        moment = pd.Timestamp(plot.top[f"date_{suffix}"])
-        eta = float(plot.top[f"eta_{suffix}"])
-        pi_k = float(plot.top[f"pi_k_{suffix}"])
-        pi_y = low + (pi_k - other_low) / (other_high - other_low) * (high - low)
-        chart.series.append(_annotation([(moment, pi_y), (moment, eta)], f"Граница TOP-{plot.pair_rank}"))
-        eta_text = f"{eta:.1f}".replace(".", ",")
-        pi_text = f"{pi_k:.1f}".replace(".", ",")
-        text = f"{moment:%d.%m.%Y}\nηoi = {eta_text} %\nπк = {pi_text}"
-        chart.series.append(_annotation([(moment, low + (high - low) * 0.48)], text, label=True,
-                                        layout=layout(text,moment,.48)))
-    middle = pd.Timestamp(plot.top["date_1"]) + (
-        pd.Timestamp(plot.top["date_2"]) - pd.Timestamp(plot.top["date_1"])
-    ) / 2
-    chart.series.append(_annotation(
-        [(middle, low + (high - low) * 0.90)], _chart_criteria(plot), label=True,
-        layout=layout(_chart_criteria(plot),middle,.90),
+    chart.series.append(label_series(
+        middle, low + (high - low) * .90, criteria, dates=True, bold=True, size=LABEL_SIZE,
+        layout=label_layout(criteria, middle, .90),
     ))
-    chart.legend.legendEntry = [LegendEntry(idx=index, delete=True)
-                                for index in range(1, len(chart.series))]
+    chart.legend.legendEntry = [LegendEntry(idx=1, delete=True)]
+
+    if not ends:
+        return
+    shapes = ChartShapes()
+    for name, end in zip(TREND_END_NAMES, ends):
+        shapes.add_arrow(f"{name} — стрелка", chart_x(end.date),
+                         chart_y(chart.y_axis, end.eta), chart_y(secondary.y_axis, end.pi_k))
+    # Put the frames above the arrows so their text remains unobstructed.
+    for name, end in zip(TREND_END_NAMES, ends):
+        text = f"{end.date:%d.%m.%Y}\nηoi = {_chart_number(end.eta)} %\nπк = {_chart_number(end.pi_k)}"
+        shapes.add_label(f"{name} — рамка", text, label_layout(text, end.date, .48).manualLayout,
+                         size=LABEL_SIZE)
+    chart.chart_shapes = shapes
 
 
 def add_compressor_charts(sheet, plots, start_row, *, two_columns=True):
@@ -414,7 +381,7 @@ def add_compressor_charts(sheet, plots, start_row, *, two_columns=True):
     for index, plot in enumerate(plots):
         column = 1 + (index % 2) * 20 if two_columns else 1
         block_row = start_row + (index // 2 if two_columns else index) * CHART_ROWS
-        top = plot.top
+        ends = compressor_trend_ends(plot)
         sheet.merged_cells.add(
             f"{_letter(column)}{block_row}:{_letter(column + 17)}{block_row}"
         )
@@ -449,7 +416,8 @@ def add_compressor_charts(sheet, plots, start_row, *, two_columns=True):
         _format_axis(chart.y_axis, "Внутренний относительный КПД ОК, %")
         chart.y_axis.axPos = "l"
         chart.y_axis.crosses = "min"
-        _value_scale(chart.y_axis, plot.points["eta"], upper=True)
+        _value_scale(chart.y_axis, plot.points["eta"], upper=True,
+                     trend_values=tuple(end.eta for end in ends))
         chart.y_axis.majorGridlines = ChartLines(spPr=GraphicalProperties(
             ln=LineProperties(solidFill="000000", w=12700)
         ))
@@ -476,7 +444,7 @@ def add_compressor_charts(sheet, plots, start_row, *, two_columns=True):
         chart.display_blanks = "gap"
         _date_scale(chart.x_axis, plot.points["date"])
         chart.series.append(_series(
-            data_sheets[plot.period], plot, "eta", "КПД", "00B050", trend=True
+            data_sheets[plot.period], plot, "eta", "КПД", "00B050", trend=bool(ends)
         ))
 
         secondary = ScatterChart()
@@ -492,15 +460,17 @@ def add_compressor_charts(sheet, plots, start_row, *, two_columns=True):
         secondary.y_axis.axPos = "r"
         secondary.y_axis.crosses = "max"
         _format_axis(secondary.y_axis, "Степень повышения давления, о.е.")
-        _value_scale(secondary.y_axis, plot.points["pi_k"])
+        _value_scale(secondary.y_axis, plot.points["pi_k"],
+                     trend_values=tuple(end.pi_k for end in ends))
         secondary.y_axis.majorGridlines = None
         secondary.y_axis.minorGridlines = None
         secondary.x_axis.scaling.min = chart.x_axis.scaling.min
         secondary.x_axis.scaling.max = chart.x_axis.scaling.max
         secondary.series.append(_series(
-            data_sheets[plot.period], plot, "pi_k", "Степень сжатия", "7030A0", trend=True
+            data_sheets[plot.period], plot, "pi_k", "Степень сжатия", "7030A0", trend=bool(ends)
         ))
-        _add_annotations(chart, secondary, plot, cell_size_points(sheet,column,block_row+3,18,32))
+        _add_annotations(chart, secondary, plot,
+                         cell_size_points(sheet, column, block_row + 3, 18, 32), ends)
         chart += secondary
         first_trend = sum(len(part.series) for part in chart._charts)
         trend_count = sum(series.trendline is not None
@@ -511,20 +481,16 @@ def add_compressor_charts(sheet, plots, start_row, *, two_columns=True):
         )
         sheet.add_chart(chart, cell_anchor(column, block_row + 3, 18, 32))
 
-        for offset, side, suffix in ((0, "Начальная точка", "1"),
-                                     (1, "Конечная точка", "2")):
+        for offset, (side, end) in enumerate(zip(TREND_END_NAMES, ends)):
             row = block_row + 36 + offset
-            target = column
             sheet.merged_cells.add(
-                f"{_letter(target)}{row}:{_letter(target + 17)}{row}"
+                f"{_letter(column)}{row}:{_letter(column + 17)}{row}"
             )
-            date = pd.Timestamp(top[f"date_{suffix}"])
             text = (
-                f"{side}: {date:%d.%m.%Y %H:%M}; "
-                f"ηoi = {float(top[f'eta_{suffix}']):.2f} %; "
-                f"πк = {float(top[f'pi_k_{suffix}']):.3f}"
+                f"{side} {end.date:%d.%m.%Y %H:%M} · "
+                f"ηoi = {end.eta:.2f} % · πк = {end.pi_k:.3f}"
             )
-            cells.setdefault(row, {})[target] = (text, "body")
+            cells.setdefault(row, {})[column] = (text, "body")
             sheet.row_dimensions[row].height = 25
     if not plots:
         return cells, start_row

@@ -8,21 +8,24 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.ticker import FixedLocator, MultipleLocator
 import numpy as np
-import pandas as pd
 from openpyxl.chart.axis import NumericAxis
 from openpyxl.utils.datetime import from_excel
 
-from compressor_degradation_chart import _chart_criteria, _date_scale, _value_scale
+from compressor_degradation_chart import (
+    _chart_criteria, _date_scale, _value_scale, compressor_trend_ends,
+)
 from chart_text import apply_figure_font
 
 
 def compressor_preview_figure(plot):
-    """Render existing points/criteria; no analytical results are recalculated."""
+    """Render the selected points and their two linear chart trends."""
     figure = Figure(figsize=(14, 8.8), dpi=100, facecolor='white')
     axis = figure.add_subplot(111)
     other = axis.twinx()
     figure.subplots_adjust(left=.10, right=.89, top=.88, bottom=.21)
     x = mdates.date2num(plot.points['date'].to_numpy())
+    ends = compressor_trend_ends(plot)
+    end_x = [mdates.date2num(end.date.to_datetime64()) for end in ends]
     handles = []
     for target, key, color, label, upper in (
             (axis, 'eta', '#00B050', 'КПД', True),
@@ -30,12 +33,11 @@ def compressor_preview_figure(plot):
         y = plot.points[key].to_numpy(dtype=float)
         points, = target.plot(x, y, 'o', color=color, markersize=3, label=label)
         handles.append(points)
-        if len(x) > 1 and np.ptp(x) > 0:
-            # Linear Excel trendline, using a local date origin for stability.
-            coefficients = np.polyfit(x - x[0], y, 1)
-            target.plot(x, np.polyval(coefficients, x - x[0]), color=color, linewidth=1.5)
+        trend_values = tuple(getattr(end, key) for end in ends)
+        if ends:
+            target.plot(end_x, trend_values, color=color, linewidth=1.5)
         scale = NumericAxis()
-        _value_scale(scale, plot.points[key], upper=upper)
+        _value_scale(scale, plot.points[key], upper=upper, trend_values=trend_values)
         target.set_ylim(scale.scaling.min, scale.scaling.max)
         target.yaxis.set_major_locator(MultipleLocator(scale.majorUnit))
         target.yaxis.set_minor_locator(MultipleLocator(scale.minorUnit))
@@ -58,18 +60,15 @@ def compressor_preview_figure(plot):
     low, high = axis.get_ylim()
     pi_low, pi_high = other.get_ylim()
     box = dict(boxstyle='square,pad=.4', facecolor='white', edgecolor='black', linewidth=.8)
-    for suffix in ('1', '2'):
-        date = pd.Timestamp(plot.top[f'date_{suffix}'])
-        moment = mdates.date2num(date.to_datetime64())
-        eta, pi = float(plot.top[f'eta_{suffix}']), float(plot.top[f'pi_k_{suffix}'])
-        pi_y = low + (pi - pi_low) / (pi_high - pi_low) * (high - low)
-        axis.annotate('', xy=(moment, eta), xytext=(moment, pi_y),
-                      arrowprops=dict(arrowstyle='<->', color='black', linewidth=1))
-        text = f'{date:%d.%m.%Y}\nηoi = {eta:.1f} %\nπк = {pi:.1f}'
+    for moment, end in zip(end_x, ends):
+        pi_y = low + (end.pi_k - pi_low) / (pi_high - pi_low) * (high - low)
+        axis.annotate('', xy=(moment, end.eta), xytext=(moment, pi_y),
+                      arrowprops=dict(arrowstyle='<->', color='black', linewidth=1,
+                                      shrinkA=0, shrinkB=0))
+        text = f'{end.date:%d.%m.%Y}\nηoi = {end.eta:.1f} %\nπк = {end.pi_k:.1f}'
         axis.text(moment, low + (high-low)*.48, text, ha='center', va='center',
                   fontsize=12, fontweight='bold', bbox=box)
-    middle = (mdates.date2num(pd.Timestamp(plot.top['date_1']).to_datetime64()) +
-              mdates.date2num(pd.Timestamp(plot.top['date_2']).to_datetime64())) / 2
+    middle = (x.min() + x.max()) / 2
     axis.text(middle, low + (high-low)*.90, _chart_criteria(plot), ha='center', va='center',
               fontsize=12, fontweight='bold', bbox=box)
     figure.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5, .015), ncol=2, fontsize=16)

@@ -7,14 +7,24 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 import pandas as pd
+from matplotlib.dates import date2num
+from matplotlib.text import Annotation
 from openpyxl import Workbook, load_workbook
-from openpyxl.utils.datetime import from_excel
+from openpyxl.utils.datetime import from_excel, to_excel
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scr"))
 from compressor_degradation_chart import (  # noqa: E402
     CompressorPlot, add_compressor_charts, prepare_compressor_plots,
 )
+from compressor_preview import compressor_preview_figure  # noqa: E402
+from excel_chart_shapes import save_workbook_with_chart_shapes  # noqa: E402
 from pressure_chart import PressureChartData, write_pressure_sheet  # noqa: E402
+
+NS = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
+      "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "cdr": "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing",
+      "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "pr": "http://schemas.openxmlformats.org/package/2006/relationships"}
 
 
 class CompressorDegradationChartTest(unittest.TestCase):
@@ -73,27 +83,27 @@ class CompressorDegradationChartTest(unittest.TestCase):
                               degradation_values=values),
         )
         output = io.BytesIO()
-        book.save(output)
+        save_workbook_with_chart_shapes(book, output)
 
         # openpyxl не восстанавливает оформление plotArea при чтении;
         # проверяем именно XML, который получит Excel.
-        ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
-              "a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
         with ZipFile(output) as archive:
             for index in range(3, 6):
                 root = ET.fromstring(archive.read(f"xl/charts/chart{index}.xml"))
-                fill = root.find("c:chart/c:plotArea/c:spPr/a:solidFill/a:srgbClr", ns)
+                fill = root.find("c:chart/c:plotArea/c:spPr/a:solidFill/a:srgbClr", NS)
                 self.assertEqual(fill.get("val"), "FFFFFF")
-                rich_labels = root.findall(".//c:dLbl/c:tx/c:rich", ns)
+                criteria, = root.findall(".//c:dLbl/c:tx/c:rich", NS)
+                shapes = ET.fromstring(archive.read(f"xl/drawings/chartShapes{index}.xml"))
+                rich_labels = shapes.findall(".//cdr:txBody", NS) + [criteria]
                 self.assertEqual(len(rich_labels), 3)
                 for rich in rich_labels:
-                    for paragraph in rich.findall("a:p", ns):
-                        style = paragraph.find("a:pPr/a:defRPr", ns)
+                    for paragraph in rich.findall("a:p", NS):
+                        style = paragraph.find("a:pPr/a:defRPr", NS)
                         self.assertEqual(style.get("sz"), "1400")
-                        self.assertEqual(style.find("a:latin", ns).get("typeface"), "Times New Roman")
-                self.assertTrue(root.findall(".//a:rPr[@baseline='-25000']", ns))
+                        self.assertEqual(style.find("a:latin", NS).get("typeface"), "Times New Roman")
+                self.assertTrue(shapes.findall(".//a:rPr[@baseline='-25000']", NS))
                 criteria_lines = ["".join(node.itertext())
-                                  for node in rich_labels[-1].findall("a:p", ns)]
+                                  for node in criteria.findall("a:p", NS)]
                 self.assertEqual(criteria_lines, [
                     "86,2 % ≤ ВНА ≤ 86,3 % = const.",
                     "10,1 °С ≤ tнк ≤ 10,4 °С",
@@ -106,7 +116,7 @@ class CompressorDegradationChartTest(unittest.TestCase):
         self.assertEqual(len(sheet._charts), 5)  # Перепады, общая деградация, 3 периода
         for number, chart in enumerate(sheet._charts[2:], start=1):
             self.assertEqual(len(chart._charts), 2)
-            self.assertEqual(len(chart.series), 6)  # КПД и пять элементов подписей
+            self.assertEqual(len(chart.series), 2)  # КПД и блок условий
             first = 6 + (number - 1) * 9
             source = saved["Данные компрессора"]
             self.assertEqual(source.sheet_state, "visible")
@@ -119,15 +129,12 @@ class CompressorDegradationChartTest(unittest.TestCase):
             self.assertEqual(chart.anchor.to.col - chart.anchor._from.col, 18)
             self.assertEqual(chart.anchor.to.row - chart.anchor._from.row, 32)
             self.assertEqual(chart.anchor.editAs, "twoCell")
-            labels = [item for item in chart.series if item.dLbls is not None]
-            self.assertEqual(len(labels), 3)
-            for label in labels:
-                self.assertEqual(label.dLbls.spPr.solidFill.srgbClr, "FFFFFF")
-                self.assertFalse(label.dLbls.showSerName)
-                self.assertIsNotNone(label.xVal.numLit)
-            self.assertIn("10,1 °С ≤ tнк ≤ 10,4 °С", labels[-1].tx.v)
-            self.assertNotIn("ηoi", labels[-1].tx.v)
-            self.assertIn("ηoi = 84,0 %", labels[0].tx.v)
+            label = chart.series[1]
+            self.assertEqual(label.dLbls.spPr.solidFill.srgbClr, "FFFFFF")
+            self.assertFalse(label.dLbls.showSerName)
+            self.assertIsNotNone(label.xVal.numLit)
+            self.assertIn("10,1 °С ≤ tнк ≤ 10,4 °С", label.tx.v)
+            self.assertNotIn("ηoi", label.tx.v)
             self.assertIsNotNone(chart.series[0].trendline)
             self.assertIsNotNone(chart._charts[1].series[0].trendline)
             self.assertEqual(chart.graphical_properties.solidFill.srgbClr, "FFFFFF")
@@ -156,6 +163,73 @@ class CompressorDegradationChartTest(unittest.TestCase):
         self.assertTrue(all(cell.value is None for row in sheet.iter_rows(min_col=67, max_col=69)
                             for cell in row))
         self.assertAlmostEqual(sheet._charts[2].series[0].yVal.numRef.numCache.pt[0].v, 84.01)
+
+    def test_trend_ends_use_extreme_plotted_dates_and_movable_shapes(self):
+        dates = pd.date_range("2026-01-01 23:30", periods=5, freq="D")
+        points = pd.DataFrame({"date": dates, "eta": [89, 90, 86, 88, 87],
+                               "pi_k": [12, 13, 12.5, 12.2, 10.2]})
+        top = pd.Series({"date_1": dates[1], "date_2": dates[3], "eta_1": 90,
+                         "eta_2": 88, "pi_k_1": 13, "pi_k_2": 12.2})
+        plot = CompressorPlot(1, points, top, 91., 91.1, 0., 1., 986.2, 989.7)
+        expected = [(dates[0], 89.2, 12.86), (dates[-1], 86.8, 11.1)]
+
+        preview = compressor_preview_figure(plot)
+        left, right = preview.axes
+        arrows = [text for text in left.texts if isinstance(text, Annotation)]
+        self.assertEqual(len(arrows), 2)
+        eta_low, eta_high = left.get_ylim()
+        pi_low, pi_high = right.get_ylim()
+        for idx, (date, eta, pi) in enumerate(expected):
+            x = date2num(date.to_datetime64())
+            self.assertEqual(left.lines[1].get_xdata()[idx], x)
+            self.assertAlmostEqual(left.lines[1].get_ydata()[idx], eta)
+            self.assertAlmostEqual(right.lines[1].get_ydata()[idx], pi)
+            self.assertEqual(arrows[idx].xy[0], x)
+            self.assertAlmostEqual(arrows[idx].xy[1], eta)
+            self.assertAlmostEqual(arrows[idx].xyann[1], eta_low +
+                                   (pi - pi_low) / (pi_high - pi_low) * (eta_high - eta_low))
+            self.assertIn(f"{date:%d.%m.%Y}\nηoi = {eta:.1f} %\nπк = {pi:.1f}",
+                          [text.get_text() for text in left.texts])
+
+        book = Workbook()
+        cells, _ = add_compressor_charts(book.active, [plot], 1)
+        chart = book.active._charts[0]
+        output = io.BytesIO()
+        save_workbook_with_chart_shapes(book, output)
+        with ZipFile(output) as archive:
+            root = ET.fromstring(archive.read("xl/charts/chart1.xml"))
+            relation_id = root.find("c:userShapes", NS).get(f"{{{NS['r']}}}id")
+            relations = ET.fromstring(archive.read("xl/charts/_rels/chart1.xml.rels"))
+            relation, = relations.findall(f"pr:Relationship[@Id='{relation_id}']", NS)
+            self.assertEqual(relation.attrib["Type"], NS["r"] + "/chartUserShapes")
+            drawing_path = "xl/" + relation.attrib["Target"].removeprefix("../")
+            drawings = ET.fromstring(archive.read(drawing_path))
+        self.assertEqual(drawings.tag, f"{{{NS['c']}}}userShapes")
+        anchors = drawings.findall("cdr:relSizeAnchor", NS)
+        self.assertEqual(len(anchors), 4)
+        area = chart.layout.manualLayout
+        eta_axis = chart.y_axis.scaling
+        pi_axis = chart._charts[1].y_axis.scaling
+        x_axis = chart.x_axis.scaling
+        for idx, (date, eta, pi) in enumerate(expected):
+            arrow = anchors[idx]
+            self.assertIsNotNone(arrow.find("cdr:cxnSp", NS))
+            line = arrow.find("cdr:cxnSp/cdr:spPr/a:ln", NS)
+            for tag in ("a:headEnd", "a:tailEnd"):
+                self.assertEqual(line.find(tag, NS).get("type"), "triangle")
+            x = area.x + area.w * (to_excel(date) - x_axis.min) / (x_axis.max - x_axis.min)
+            self.assertAlmostEqual(float(arrow.findtext("cdr:from/cdr:x", namespaces=NS)), x)
+            self.assertAlmostEqual(float(arrow.findtext("cdr:to/cdr:x", namespaces=NS)), x)
+            self.assertAlmostEqual(float(arrow.findtext("cdr:from/cdr:y", namespaces=NS)),
+                                   area.y + area.h * (eta_axis.max - eta) / (eta_axis.max - eta_axis.min))
+            self.assertAlmostEqual(float(arrow.findtext("cdr:to/cdr:y", namespaces=NS)),
+                                   area.y + area.h * (pi_axis.max - pi) / (pi_axis.max - pi_axis.min))
+            frame = anchors[idx + 2].find("cdr:sp/cdr:txBody", NS)
+            self.assertEqual(["".join(p.itertext()) for p in frame.findall("a:p", NS)], [
+                f"{date:%d.%m.%Y}", f"ηoi = {eta:.1f} %".replace(".", ","),
+                f"πк = {pi:.1f}".replace(".", ","),
+            ])
+            self.assertIn(f"{date:%d.%m.%Y %H:%M}", cells[37 + idx][1][0])
 
     def test_eta_filter_preserves_unrounded_boundary_values_and_source(self):
         dates = pd.date_range("2026-01-01", periods=4, freq="h")
@@ -221,7 +295,11 @@ class CompressorDegradationChartTest(unittest.TestCase):
                 book = Workbook()
                 add_compressor_charts(book.active,
                     [CompressorPlot(1, points, top, 85.3, 86.3, 27., 27.3, 997., 1001.7)], 1)
-                axis = book.active._charts[0].x_axis
+                chart = book.active._charts[0]
+                self.assertEqual(hasattr(chart, "chart_shapes"), days > 0)
+                for part in chart._charts:
+                    self.assertEqual(part.series[0].trendline is not None, days > 0)
+                axis = chart.x_axis
                 expected = pd.Timedelta(days=max(1, days * .1))
                 self.assertEqual(from_excel(axis.scaling.min), dates[0] - expected)
                 self.assertEqual(from_excel(axis.scaling.max), dates[1] + expected)

@@ -4,11 +4,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from degradation_filters import FUEL_MAX as B_MAX, exclusion_mask
 from periods import LOW_POWER
 from time_axis import HALF_HOUR, normalize_half_hour_dates, require_half_hour_grid, require_unique_dates
 
 DT_HOURS = 0.5
-B_MIN, B_MAX = 150.0, 600.0
+B_MIN = 150.0
 T_MIN, T_MAX = -40.0, 50.0
 VNA_BIN_WIDTH = 1.0
 WORKING_SHARE = .80
@@ -117,7 +118,8 @@ def _common_threshold(periods, key):
 def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                         electricity_price_rub_per_mwh, power_threshold=None,
                         vna_data=None, electricity_cost_rub_per_mwh=0.,
-                        delta_table=None, nominal_hours=None, *, date_location=None, vna_windows=None):
+                        delta_table=None, nominal_hours=None, *, date_location=None, vna_windows=None,
+                        filters=()):
     """Своё окно режима/часы для каждого периода и каждого вида потерь.
 
     power_threshold/nominal_hours оставлены для совместимости вызывающего
@@ -170,7 +172,9 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         durations.append(float(hours[-1] - hours[0]) if len(hours) else np.nan)
         power, b, vna = _num(part, 'power'), _bpriv(part), _num(part, 'vna')
         temperature = _ambient_temperature(part)
-        working = np.isfinite(power) & (power > LOW_POWER)
+        power_excluded = exclusion_mask(part, number, 'power', filters)
+        fuel_excluded = exclusion_mask(part, number, 'fuel_specific', filters)
+        working = np.isfinite(power) & (power > LOW_POWER) & ~power_excluded
         power_distribution, n_limit = build_power_distribution(part.loc[working])
         vna_distribution, vna_limit = build_vna_distribution(part)
         n_limit = np.nan if n_limit is None else float(n_limit)
@@ -182,7 +186,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         temperature_ok = np.isnan(temperature) | ((temperature > T_MIN) & (temperature < T_MAX))
         time_ok = np.isfinite(tau) & (tau >= 0)
         power_quality = working & vna_valid & temperature_ok & time_ok
-        fuel_quality = power_quality & np.isfinite(b) & (b > B_MIN) & (b < B_MAX)
+        fuel_quality = power_quality & np.isfinite(b) & (b > B_MIN) & (b < B_MAX) & ~fuel_excluded
         # The regression interval and the hours eligible for losses are separate.
         in_interval = np.zeros(len(part), dtype=bool)
         interval_label = 'нет данных'
@@ -206,6 +210,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
 
         def losses(slope, eligible, fuel=False):
             rates = np.zeros(len(part), dtype=float)
+            rates[power_excluded | (fuel_excluded if fuel else False)] = np.nan
             # Unavailable observations stay distinguishable from a valid zero.
             rates[~np.isfinite(power) | (working & (~vna_valid | ~time_ok | ~temperature_ok))] = np.nan
             rates[regime & ~eligible] = np.nan

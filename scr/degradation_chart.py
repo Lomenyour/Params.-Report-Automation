@@ -25,6 +25,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from chart_text import FONT_SIZE, rich_text, label_series
 
 from RH_raschet import _dominant_vna_interval
+from degradation_filters import FILTER_METRICS, quality_values
 
 
 DATA_SHEET_NAME = "Данные деградации ГТУ"
@@ -45,12 +46,14 @@ METRICS = (
 class DegradationPlot:
     points: pd.DataFrame
     periods: list[dict]
+    original_points: pd.DataFrame | None = None
 
 
 def prepare_degradation_plot(
     values: pd.DataFrame | None,
     periods: pd.DataFrame | None,
     delta_table: pd.DataFrame | None,
+    *, filters=(), include_original=False,
 ) -> DegradationPlot | None:
     """Выбирает тот же диапазон ВНА, что и регрессия деградации."""
     if values is None or values.empty or periods is None or periods.empty:
@@ -63,6 +66,7 @@ def prepare_degradation_plot(
     windows = delta_table.attrs.get("vna_windows", {}) if delta_table is not None else {}
     selected_parts = []
     descriptions = []
+    originals = []
 
     for row in periods.itertuples(index=False):
         number = int(row.period)
@@ -102,6 +106,10 @@ def prepare_degradation_plot(
         selected["period"] = number
         if "excel_row" not in selected:
             selected["excel_row"] = np.nan
+        if include_original:
+            originals.append(selected[["period"] + [key for key, _ in DATA_COLUMNS]].copy())
+        for key in FILTER_METRICS:
+            selected[key] = quality_values(selected, number, key, filters)
         selected_parts.append(
             selected[["period"] + [key for key, _ in DATA_COLUMNS]]
         )
@@ -131,7 +139,8 @@ def prepare_degradation_plot(
         return None
     points = pd.concat(selected_parts, ignore_index=True)
     points = points.sort_values("date", kind="stable").reset_index(drop=True)
-    return DegradationPlot(points, descriptions)
+    original = pd.concat(originals, ignore_index=True).sort_values("date", kind="stable") if originals else None
+    return DegradationPlot(points, descriptions, original)
 
 
 def _finite(value):

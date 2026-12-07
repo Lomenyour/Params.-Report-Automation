@@ -36,11 +36,43 @@ class CalculationSnapshot:
     regression_date_column: str | None = None
 
     def with_vna_regressions(self, choices: dict[int, VNARegressionChoice]) -> CalculationSnapshot:
-        """Recalculate the affected tables and export values from the accepted periods."""
+        return self._with_regression_selection(choices, getattr(self.pressure_chart, "degradation_filters", ()))
+
+    def with_degradation_filter(self, period, metric, bounds) -> CalculationSnapshot:
+        from degradation_chart import prepare_degradation_plot
+        from degradation_filters import update_filter
+        from vna_regression import VNARegressionChoice
+
+        chart = self.pressure_chart
+        if type(period) is not int or chart is None or period not in set(chart.periods["period"]):
+            raise ValueError("Выберите принятый период расчёта.")
+        if metric == "vna":
+            choices = dict(self.vna_regression_choices)
+            if bounds is None:
+                choices.pop(period, None)
+            else:
+                choices[period] = VNARegressionChoice("range", *bounds)
+            return self.with_vna_regressions(choices)
+        points = None
+        if bounds is not None:
+            period_rows = chart.periods.loc[chart.periods["period"].eq(period)]
+            plot = prepare_degradation_plot(chart.degradation_values, period_rows,
+                                            chart.degradation_deltas, include_original=True)
+            if plot is None:
+                raise ValueError("В выбранном режиме ВНА нет точек для фильтра.")
+            points = plot.original_points
+        filters = update_filter(chart.degradation_filters, points, period, metric, bounds)
+        return self._with_regression_selection(self.vna_regression_choices, filters)
+
+    def _with_regression_selection(self, choices, filters) -> CalculationSnapshot:
+        """Update every output from one accepted selection, retaining the input measurements."""
+        import pandas as pd
         from data_assembly import AssembledData, apply_economic_columns
         from economics import calculate_economics
         from reporting import update_regression_report
-        from RH_raschet import build_boundary_delta_table
+        from RH_raschet import build_boundary_delta_table, calculate_nominal_hours, calculate_rh_windows
+        from degradation_chart import DATA_COLUMNS
+        from degradation_filters import quality_values
         from time_axis import book_date_location
         from vna_regression import REGRESSION_SECTION, resolve_vna_regression_windows, vna_regression_summary
 
@@ -51,17 +83,17 @@ class CalculationSnapshot:
             raise ValueError("Сначала выполните расчёт с принятыми периодами.")
         windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, choices)
         choices = {number: choice for number, choice in choices.items() if choice.mode != "auto"}
-        if choices == self.vna_regression_choices:
+        if choices == self.vna_regression_choices and filters == chart.degradation_filters:
             return self
 
         delta = build_boundary_delta_table(chart.rh_values, chart.periods,
-                                           chart.degradation_values, vna_windows=windows)
+                                           chart.degradation_values, vna_windows=windows, filters=filters)
         economics = calculate_economics(
             chart.rh_values, chart.periods,
             gas_price_rub_per_m3=tariffs.gas_rub_per_nm3,
             electricity_price_rub_per_mwh=tariffs.electricity_rub_per_mwh,
             electricity_cost_rub_per_mwh=tariffs.electricity_cost_rub_per_mwh,
-            vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows,
+            vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows, filters=filters,
             date_location=book_date_location(self.input_files[0] if self.input_files else None,
                                              self.regression_date_column),
         )
@@ -74,10 +106,37 @@ class CalculationSnapshot:
             data.apply_economic_result(economics, self.regression_date_column)
         updated_tables = {"Дельты по регрессиям": delta, "Экономика": economics["table"],
                           REGRESSION_SECTION: summary}
+        old_power = {band.period: band.dates for band in chart.degradation_filters
+                     if band.metric == "power" and band.dates}
+        new_power = {band.period: band.dates for band in filters if band.metric == "power" and band.dates}
+        rh_results, nominal = chart.rh_results, None
+        if old_power != new_power:
+            rh_data = chart.rh_values.copy()
+            for period, records in chart.rh_values.groupby("period"):
+                rh_data.loc[records.index, "power"] = quality_values(records, period, "power", filters)
+            nominal = calculate_nominal_hours(rh_data)
+            rh_results, _ = calculate_rh_windows(rh_data)
+            updated_tables["Наработка и пороги"] = pd.DataFrame([{
+                "Порог Nприв, МВт": nominal["power_threshold"],
+                "Часы Nприв выше порога": nominal["power_hours"],
+                "Часы ВНА выше 80 %": nominal["vna_hours"],
+            }])
+        filter_section = "Ручные исключения из расчёта"
+        sections = [(key, updated_tables.get(key, table)) for key, table in self.sections
+                    if key != filter_section]
+        if filters:
+            labels = dict(DATA_COLUMNS)
+            sections.append((filter_section, pd.DataFrame([
+                {"Период": band.period, "Показатель": labels[band.metric],
+                 "Текущая нижняя граница": band.lower, "Текущая верхняя граница": band.upper,
+                 "Исключённый замер": date.strftime("%d.%m.%Y %H:%M:%S") if date is not None else "—"}
+                for band in filters for date in (sorted(band.dates) or [None])
+            ])))
         return replace(
-            self, data=data, sections=[(key, updated_tables.get(key, table)) for key, table in self.sections],
-            pressure_chart=replace(chart, degradation_deltas=delta),
-            report_data=update_regression_report(self.report_data, delta, economics),
+            self, data=data, sections=sections,
+            pressure_chart=replace(chart, degradation_deltas=delta, degradation_filters=filters,
+                                   rh_results=rh_results),
+            report_data=update_regression_report(self.report_data, delta, economics, nominal_hours=nominal),
             vna_regression_summary=summary, vna_regression_choices=choices,
         )
 

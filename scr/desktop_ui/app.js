@@ -25,6 +25,8 @@
     });
   }
   const views = {}, zoom = {}, scrolls = {};
+  let degradationMode = 'graphs', degradationEditor = null;
+  const degradationSelection = {};
   let backend = null, model = null, selected = 'pressure', dialogPayload = null;
   let pressureProbeX = null;
 
@@ -277,6 +279,7 @@
     const title = element('div');
     title.append(element('h3', '', titles[selected]));
     heading.append(title);
+    degradationEditor = null;
     const viewport = element('div', 'gtu-view-viewport');
     viewport.dataset.scrollKey = selected === 'top10' ? `top10:${data.algorithm || 1}:${data.mode || 'table'}` : selected;
     panel.replaceChildren(heading, viewport);
@@ -366,6 +369,34 @@
       viewport._resizeFigure = () => resizePlots.forEach(resize => resize());
       (data.messages || []).forEach(item => viewport.append(element('p','gtu-caption gtu-compressor-message',`Период ${item.period}: ${item.text}`)));
       if (!data.tables.length && !data.messages?.length) viewport.append(element('p','gtu-caption','Нет подходящих пар ТОП-10 ВНА.'));
+    } else if (data.type === 'degradation') {
+      const tabs = element('div', 'gtu-top10-tabs'); tabs.setAttribute('role','tablist');
+      tabs.setAttribute('aria-label','Представление деградации');
+      for (const [mode,label] of [['graphs','График'],['table','Таблица']]) {
+        const tab=element('button','gtu-action',label); tab.type='button';
+        tab.id=`degradation-${mode}`; tab.setAttribute('role','tab');
+        tab.setAttribute('aria-selected',String(degradationMode===mode));
+        tab.setAttribute('aria-controls','degradation-content');
+        tab.onclick=()=> { degradationMode=mode; renderView(false); byId(tab.id)?.focus(); };
+        tabs.append(tab);
+      }
+      tabs.onkeydown = event => {
+        if (event.key==='ArrowLeft' || event.key==='ArrowRight') {
+          event.preventDefault();
+          byId(`degradation-${degradationMode==='graphs' ? 'table' : 'graphs'}`)?.click();
+        }
+      };
+      heading.append(tabs);
+      viewport.id='degradation-content'; viewport.setAttribute('role','tabpanel');
+      viewport.setAttribute('aria-labelledby',`degradation-${degradationMode}`);
+      if (degradationMode==='table') {
+        viewport.append(makeTable(data.table), element('p','gtu-caption','— · недостаточно данных для показателя'));
+      } else if (data.plot) {
+        degradationEditor=GtuDegradation.mount(viewport,data.plot,{
+          send, revision:data.revision, selection:degradationSelection,
+          busy:Boolean(model?.running || model?.exporting),
+        });
+      } else viewport.append(element('p','gtu-caption','Нет точек в выбранных режимах ВНА.'));
     } else if (data.type === 'figure') {
       const hasProbe = selected === 'pressure' && data.probe;
       if (hasProbe) heading.classList.add('gtu-pressure-head');
@@ -435,6 +466,7 @@
   }
   function applyState(next) {
     model = next;
+    degradationEditor?.setBusy(Boolean(model.running || model.exporting));
     root.querySelectorAll('[data-compressor-pair]').forEach(node => { node.disabled = Boolean(model.running || model.exporting); });
     root.querySelectorAll('[data-compressor-algorithm]').forEach(node=>{node.disabled=Boolean(model.running || model.exporting);});
     root.querySelectorAll('[data-control]').forEach(node => {
@@ -463,7 +495,11 @@
     byId('journal-status').textContent = model.running ? 'Выполняется' : model.exporting ? 'Экспорт' : model.hasResult ? 'Завершён' : 'Ожидание данных';
     byId('workspace-title').textContent = model.file && model.station ? `${model.station}${model.unit ? ` · ${model.unit}` : ''}` : 'Рабочее пространство';
     byId('workspace-subtitle').textContent = model.filename || 'Графики, таблицы и отчёты';
-    if (selected !== model.tab) { rememberScroll(); selected = model.tab; renderView(false); }
+    if (selected !== model.tab) {
+      rememberScroll(); selected = model.tab;
+      if (selected==='delta') degradationMode='graphs';
+      renderView(false);
+    }
     else if (!views[selected]) emptyState();
     paintPeriodEvents();
     paintRegressionAction();
@@ -986,7 +1022,12 @@
     backend.state_changed.connect(json => applyState(JSON.parse(json)));
     backend.view_changed.connect(json => {
       const event = JSON.parse(json);
-      if (event.clear) { pressureProbeX = null; Object.keys(views).forEach(key => delete views[key]); Object.keys(scrolls).forEach(key => delete scrolls[key]); renderView(false); }
+      if (event.clear) {
+        pressureProbeX=null; degradationMode='graphs'; degradationEditor=null;
+        delete degradationSelection.period; delete degradationSelection.metric;
+        Object.keys(views).forEach(key=>delete views[key]); Object.keys(scrolls).forEach(key=>delete scrolls[key]);
+        renderView(false);
+      }
       else { views[event.key] = event.view; zoom[event.key] = 1; if (event.key === selected) renderView(); }
     });
     backend.log_changed.connect(json => { const data = JSON.parse(json), log = byId('log'); if ('replace' in data) log.textContent = data.replace; else log.textContent += data.append; log.scrollTop = log.scrollHeight; });

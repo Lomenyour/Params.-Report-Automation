@@ -11,12 +11,16 @@ from decimal import Decimal, ROUND_FLOOR
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.dates import DateFormatter, date2num
+from matplotlib.ticker import MultipleLocator
 
 # Разбивка на периоды — общая логика, живёт в scr/periods.py,
 # потому что нужна и RH_raschet, и VNA_full.
 import periods as periods_mod
 from pressure_probe import attach_pressure_probe
 from chart_text import apply_figure_font
+from degradation_filters import quality_values
+from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
 from periods import (
     LOW_POWER,
     build_periods,
@@ -463,10 +467,8 @@ def maximize_window():
 
 # Цвета кривых: синий, зелёный, фиолетовый — для перепадов.
 # Оранжевый и чёрный намеренно не используются.
-PRESSURE_COLORS = ["#1f77b4", "#2ca02c", "#9467bd"]
 
 # Мощность N — красный
-POWER_COLOR = "#d62728"
 
 
 def plot_pressure_drops(df, periods_df, show=True):
@@ -492,27 +494,31 @@ def plot_pressure_drops(df, periods_df, show=True):
 
     fig, ax = plt.subplots(figsize=(20, 9))
 
-    legacy_index = 0
+    keys = {key for key, _ in series}
     for key, title in series:
-        color = "#17BECF" if key == "fso" else PRESSURE_COLORS[legacy_index % len(PRESSURE_COLORS)]
-        if key != "fso": legacy_index += 1
-
         ax.plot(
             df["date"],
             df[key],
-            ".",
+            "D" if key == "fgo" and "fgo_fto" in keys else ".",
             markersize=3,
             alpha=0.7,
-            color=color,
+            color=f"#{CHANNEL_COLORS[key]}",
             label=f"Перепад {title}, Па"
         )
 
     ax.set_xlabel("Дата")
     ax.set_ylabel("Перепад давления, Па")
-    ax.grid(True, alpha=0.25)
-
-    # Отрицательный перепад — баг датчика. Снизу шкала строго от нуля.
-    ax.set_ylim(bottom=0)
+    lower, upper, days = date_grid(df["date"])
+    low, high, step = pressure_grid(pd.concat([df[key] for key, _ in series], ignore_index=True))
+    ax.set_xlim(lower, upper)
+    ax.set_ylim(low, high)
+    ax.xaxis.set_major_locator(MultipleLocator(days, offset=date2num(lower)))
+    ax.xaxis.set_minor_locator(MultipleLocator(days / 5, offset=date2num(lower)))
+    ax.xaxis.set_major_formatter(DateFormatter("%d.%m.%Y"))
+    ax.yaxis.set_major_locator(MultipleLocator(step))
+    ax.yaxis.set_minor_locator(MultipleLocator(step / 5))
+    ax.grid(which="major", color=f"#{MAJOR_GRID}", linewidth=.75)
+    ax.grid(which="minor", color=f"#{MINOR_GRID}", linewidth=.5)
 
     handles, labels = ax.get_legend_handles_labels()
 
@@ -530,12 +536,14 @@ def plot_pressure_drops(df, periods_df, show=True):
             ".",
             markersize=3,
             alpha=0.5,
-            color=POWER_COLOR,
+            color=f"#{POWER_COLOR}",
             label="N, МВт"
         )
 
         ax_power.set_ylabel("N, МВт")
-        ax_power.set_ylim(bottom=0)
+        low, high, step = power_grid(df["power_n"])
+        ax_power.set_ylim(low, high)
+        ax_power.yaxis.set_major_locator(MultipleLocator(step))
 
         power_handles, power_labels = ax_power.get_legend_handles_labels()
 
@@ -915,14 +923,14 @@ def _dominant_vna_interval(period_df):
     return float(start), float(start + 1), int(counts.iloc[0])
 
 
-def _fit_time_regression(data, value_column):
+def _fit_time_regression(data, value_column, period=None, filters=()):
     """Считает y = k*x + c, где x — часы наработки."""
 
     if value_column not in data.columns or "hours" not in data.columns:
         return np.nan, np.nan, 0
 
     x = pd.to_numeric(data["hours"], errors="coerce")
-    y = pd.to_numeric(data[value_column], errors="coerce")
+    y = quality_values(data, period, value_column, filters)
     mask = np.isfinite(x) & np.isfinite(y)
 
     if mask.sum() < 2 or x[mask].nunique() < 2:
@@ -967,7 +975,7 @@ def _equation(slope, intercept):
     return f"{slope:.10f} × x {sign} {abs(intercept):.10f}"
 
 
-def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=None):
+def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=None, filters=()):
     """Строит таблицу дельт по автоматическим или явно выбранным интервалам ВНА."""
 
     rows = []
@@ -989,11 +997,9 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
 
         if "period" in vna_data.columns:
             vna_period = vna_data[vna_data["period"] == period_number].copy()
-        elif period_number in vna_windows:
+        else:
             dates = pd.to_datetime(vna_data["date"], errors="coerce")
             vna_period = vna_data.loc[dates.between(row.date_start, row.date_end)]
-        else:
-            vna_period = vna_data.copy()
 
         vna = pd.to_numeric(vna_period["vna"], errors="coerce")
         if period_number in vna_windows:
@@ -1014,9 +1020,9 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
         hours_end = pd.to_numeric(period_df["hours"], errors="coerce").iloc[-1]
 
         regressions = {
-            "N": _fit_time_regression(selected, "power"),
-            "b": _fit_time_regression(selected, "fuel_specific"),
-            "eta": _fit_time_regression(selected, "eta_gtu"),
+            "N": _fit_time_regression(selected, "power", period_number, filters),
+            "b": _fit_time_regression(selected, "fuel_specific", period_number, filters),
+            "eta": _fit_time_regression(selected, "eta_gtu", period_number, filters),
         }
         regression_counts[period_number] = {key: fit[2] for key, fit in regressions.items()}
 
@@ -1282,6 +1288,19 @@ def main(data=None, periods_only=False, show_plots=True, vna_data=None,
             "Часы ВНА выше 80 %": nominal_hours["vna_hours"],
         }])
 
+    results, all_windows = calculate_rh_windows(df)
+    print()
+    print("ГОТОВО!")
+    print(f"Найдено периодов: {df['period'].nunique()}")
+
+    if show_plots:
+        plot_selected_windows(df, results)
+
+    return df, periods_df, results, all_windows
+
+
+def calculate_rh_windows(df):
+    """Fit RH windows inside the accepted periods using usable power values."""
     all_windows = []
     results = []
 
@@ -1429,16 +1448,7 @@ def main(data=None, periods_only=False, show_plots=True, vna_data=None,
     # СВОДКА (Excel не пишем — только вывод в консоль)
     # ========================================================
 
-    result_df = pd.DataFrame(results)
-
-    print()
-    print("ГОТОВО!")
-    print(f"Найдено периодов: {df['period'].nunique()}")
-
-    if show_plots:
-        plot_selected_windows(df, results)
-
-    return df, periods_df, results, all_windows
+    return results, all_windows
 
 
 # ============================================================

@@ -19,6 +19,11 @@ NS = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
 
 
 class PressureChartTypographyTest(unittest.TestCase):
+    def test_reference_grid_divisions_for_a_long_period(self):
+        from pressure_style import date_grid, pressure_grid
+        self.assertEqual(date_grid(pd.Series(pd.to_datetime(['2025-11-29','2026-10-01'])))[2],50)
+        self.assertEqual(pressure_grid([130.,267.,390.]),(0.,600,100))
+
     def build(self, include_fso=False):
         dates = pd.date_range("2025-11-08", periods=3, freq="30min")
         values = pd.DataFrame({"date": dates, "period": 1, "hours": [0., .5, 1.],
@@ -50,7 +55,7 @@ class PressureChartTypographyTest(unittest.TestCase):
             chart=ET.fromstring(archive.read('xl/charts/chart1.xml'))
             series=chart.findall('.//c:scatterChart/c:ser',NS)
             fso=next(item for item in series if item.find('c:tx/c:v',NS).text=='Перепад давления на ФСО')
-            self.assertEqual(fso.find('c:marker/c:spPr/a:solidFill/a:srgbClr',NS).get('val'),'17BECF')
+            self.assertEqual(fso.find('c:marker/c:spPr/a:solidFill/a:srgbClr',NS).get('val'),'0070C0')
             self.assertEqual([float(item.text) for item in fso.findall('c:yVal/c:numRef/c:numCache/c:pt/c:v',NS)],
                              [10.,20.,30.])
             formula=fso.find('c:yVal/c:numRef/c:f',NS).text
@@ -79,7 +84,7 @@ class PressureChartTypographyTest(unittest.TestCase):
         old={line.get_label():line.get_color() for line in previous.axes[0].lines}
         new={line.get_label():line.get_color() for line in updated.axes[0].lines}
         for title,color in old.items():self.assertEqual(new[title],color)
-        self.assertEqual(new['Перепад ФСО, Па'],'#17BECF')
+        self.assertEqual(new['Перепад ФСО, Па'],'#0070C0')
         pd.testing.assert_frame_equal(values,before)
         plt.close(previous);plt.close(updated)
 
@@ -113,7 +118,7 @@ class PressureChartTypographyTest(unittest.TestCase):
         for series, day, text in zip(events, [9, 26], ['Замена СФ', 'Своё событие']):
             self.assertEqual(float(series.findtext('c:xVal/c:numRef/c:numCache/c:pt/c:v', namespaces=NS)),
                              to_excel(pd.Timestamp(2026, 1, day).to_pydatetime()))
-            self.assertEqual(float(series.findtext('c:yVal/c:numRef/c:numCache/c:pt/c:v', namespaces=NS)), 250)
+            self.assertEqual(float(series.findtext('c:yVal/c:numRef/c:numCache/c:pt/c:v', namespaces=NS)), 300)
             self.assertEqual(series.findtext('c:dLbls/c:dLbl/c:tx/c:rich/a:p/a:r/a:t', namespaces=NS), text)
             self.assertEqual(series.find('c:dLbls/c:dLbl/c:tx/c:rich/a:bodyPr', NS).get('rot'), '-5400000')
             self.assertEqual(series.find('c:dLbls/c:spPr/a:ln/a:solidFill/a:srgbClr', NS).get('val'), '000000')

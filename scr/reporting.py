@@ -421,12 +421,24 @@ def _economics_context(economics_result, nominal_power=None):
     }
 
 
-def update_regression_report(context, delta_table, economics_result):
-    """Refresh only the values derived from the two sets of regressions."""
+def _nominal_hours_context(nominal_hours):
+    return {
+        "nominal_power_hours": _number(nominal_hours.get("power_hours"), 1),
+        "nominal_power_records": int(nominal_hours.get("power_records", 0)),
+        "nominal_vna_hours": _number(nominal_hours.get("vna_hours"), 1),
+        "nominal_vna_records": int(nominal_hours.get("vna_records", 0)),
+    }
+
+
+def update_regression_report(context, delta_table, economics_result, *, nominal_hours=None):
+    """Refresh the values derived from the accepted analytical selection."""
     periods = [{**period, "deltas": _period_delta_context(delta_table, period["number"])}
                for period in context.get("periods", ())]
-    return {**context, "periods": periods, "economics": _economics_context(economics_result),
-            "weighted_deltas": _weighted_deltas_context(delta_table)}
+    updated = {**context, "periods": periods, "economics": _economics_context(economics_result),
+               "weighted_deltas": _weighted_deltas_context(delta_table)}
+    if nominal_hours is not None:
+        updated["summary"] = {**context.get("summary", {}), **_nominal_hours_context(nominal_hours)}
+    return updated
 
 
 def build_report_data(
@@ -529,10 +541,7 @@ def build_report_data(
         "summary": {
             "total_operating_hours": _number(input_total, 1),
             "calculated_total_hours": _number(calculated_total, 1),
-            "nominal_power_hours": _number(nominal_hours.get("power_hours"), 1),
-            "nominal_power_records": int(nominal_hours.get("power_records", 0)),
-            "nominal_vna_hours": _number(nominal_hours.get("vna_hours"), 1),
-            "nominal_vna_records": int(nominal_hours.get("vna_records", 0)),
+            **_nominal_hours_context(nominal_hours),
         },
         "periods": periods,
         "economics": _economics_context(economics_result, nominal_hours.get("power_threshold")),

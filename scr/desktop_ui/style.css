@@ -478,3 +478,20 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog[data-kind="bookCorrections"] { width:min(1100px,calc(100vw - 32px)); }
 #desktop .gtu-book-table[hidden], #desktop .gtu-book-formulas[hidden] { display:none; }
 #desktop .gtu-formula-text { white-space:normal; overflow-wrap:anywhere; font-size:12px; line-height:1.45; color:var(--gtu-text); margin:5px 0; }
+.gtu-degradation-controls, .gtu-degradation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.gtu-degradation-toolbar { position: sticky; top: 0; z-index: 2; background: var(--gtu-panel); padding-bottom: 4px; }
+.gtu-degradation-controls [hidden] { display: none; }
+#desktop .gtu-degradation-controls .gtu-degradation-period { width: 144px; max-width: 100%; }
+#desktop .gtu-degradation-controls .gtu-degradation-metric { width: 172px; max-width: 100%; }
+.gtu-degradation-option, .gtu-degradation-bound { display: inline-flex; align-items: center; gap: 6px; }
+#desktop .gtu-degradation-bound input { width: 88px; }
+.gtu-degradation-status { margin: 8px 0; }
+.gtu-degradation-chart { display: block; width: 100%; min-width: 680px; height: auto; touch-action: none; }
+.gtu-degradation-legend { justify-content: center; margin: 8px 0 4px; }
+.gtu-degradation-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.gtu-degradation-legend i { width: 7px; height: 7px; border-radius: 50%; }

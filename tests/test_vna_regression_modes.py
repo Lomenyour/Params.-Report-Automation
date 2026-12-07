@@ -12,6 +12,7 @@ from calculation_snapshot import CalculationSnapshot
 from chart_events import PeriodEvent
 from data_assembly import AssembledData, apply_economic_columns
 from degradation_chart import prepare_degradation_plot
+from degradation_preview import degradation_preview
 from economics import FUEL_HOURS, POWER_HOURS, calculate_economics
 from pressure_chart import PressureChartData
 from reporting import build_report_data
@@ -24,7 +25,7 @@ from vna_regression import (
 )
 
 
-def fixture(assembled=False):
+def fixture(assembled=False, spikes=False):
     hours = np.arange(12) / 2
     data = pd.DataFrame({
         'date': pd.date_range('2026-01-01', periods=len(hours), freq='30min'),
@@ -36,6 +37,11 @@ def fixture(assembled=False):
         'fuel_specific': 280 + hours ** 2,
         'eta_gtu': 35 - hours / 3,
     })
+    if spikes:
+        data['date'] += pd.to_timedelta([0, 12, 24, 36, 48, 60, 85, 97, 109, 121, 133, 145], unit='D')
+        data['fuel'] = data.fuel_specific * data.power
+        data.loc[3, 'vna'] = 63.8
+        data.loc[[1, 2], 'fuel_specific'] = [450., 1350.]
     vna = data.loc[data['power_n'] > 10].copy()
     periods = vna.groupby('period', as_index=False).agg(date_start=('date', 'min'), date_end=('date', 'max'))
     delta = build_boundary_delta_table(data, periods, vna)
@@ -67,6 +73,49 @@ def fixture(assembled=False):
 
 
 class VNARegressionModesTest(unittest.TestCase):
+    def test_manual_fuel_exclusions_are_shared_and_reversible_after_vna_changes(self):
+        original = fixture(spikes=True)
+        chart = original.pressure_chart
+        row = chart.rh_values.date.iloc[1]
+        initial = original.vna_regression_summary.iloc[0]
+        saved = original.with_degradation_filter(1, 'fuel_specific', (280.,400.))
+        self.assertEqual(saved.pressure_chart.degradation_filters[0].dates, frozenset({row}))
+        self.assertIs(saved.with_degradation_filter(1, 'fuel_specific', (280.,400.)), saved)
+        selected = saved.vna_regression_summary.iloc[0]
+        self.assertEqual(selected['Точек Nприв'], initial['Точек Nприв'])
+        self.assertEqual(selected['Точек bприв'], initial['Точек bприв'] - 1)
+        self.assertEqual(selected['Точек bприв (экономика)'], initial['Точек bприв (экономика)'] - 1)
+        reference = dict(original.sections)['Экономика'].iloc[0]
+        economics = dict(saved.sections)['Экономика'].iloc[0]
+        self.assertEqual(economics[FUEL_HOURS], reference[FUEL_HOURS] - .5)
+        self.assertEqual(economics[POWER_HOURS], reference[POWER_HOURS])
+        self.assertNotEqual(economics['Перерасход, нм³'], reference['Перерасход, нм³'])
+        self.assertEqual(chart.rh_values.loc[1,'fuel_specific'],450.)
+        self.assertEqual(chart.rh_values.loc[2,'fuel_specific'],1350.)
+        preview = degradation_preview(saved)['periods'][0]['points']
+        self.assertEqual([(point[3],bool(point[1] & 2)) for point in preview],
+                         [(280., True),(450., False),(1350., False),(282.25, True)])
+        changed = saved.with_vna_regressions({1: VNARegressionChoice('range', 64, 99)})
+        self.assertEqual(changed.pressure_chart.degradation_filters, saved.pressure_chart.degradation_filters)
+        restored = changed.with_vna_regressions({}).with_degradation_filter(1, 'fuel_specific', None)
+        self.assertFalse(restored.pressure_chart.degradation_filters)
+        pd.testing.assert_frame_equal(restored.pressure_chart.degradation_deltas, chart.degradation_deltas)
+        pd.testing.assert_frame_equal(dict(restored.sections)['Экономика'], dict(original.sections)['Экономика'])
+
+    def test_power_filter_updates_dependent_hours_and_keeps_other_degradation_values(self):
+        original = fixture()
+        updated = original.with_degradation_filter(1, 'power', (119.5, 120.))
+        before = original.vna_regression_summary.iloc[0]
+        after = updated.vna_regression_summary.iloc[0]
+        self.assertEqual(after['Точек Nприв'], before['Точек Nприв'] - 1)
+        self.assertEqual(after['Точек bприв'], before['Точек bприв'])
+        econ_before = dict(original.sections)['Экономика'].iloc[0]
+        econ_after = dict(updated.sections)['Экономика'].iloc[0]
+        self.assertEqual(econ_after[POWER_HOURS], econ_before[POWER_HOURS] - .5)
+        self.assertEqual(econ_after[FUEL_HOURS], econ_before[FUEL_HOURS] - .5)
+        self.assertEqual(updated.pressure_chart.rh_values.loc[2,'power'],119.)
+        self.assertIn('nominal_power_hours', updated.report_data['summary'])
+
     def test_max_window_keeps_decimal_endpoints_and_discards_invalid_readings(self):
         snapshot = fixture()
         values, periods = snapshot.pressure_chart.rh_values, snapshot.pressure_chart.periods

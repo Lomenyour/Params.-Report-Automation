@@ -53,7 +53,7 @@ class DegradationSummaryChartTest(unittest.TestCase):
                     "vna": interval + offset,
                     "power": 100 - period - index,
                     "fuel_specific": (
-                        1700 if period == 1 and index == 0
+                        570 if period == 1 and index == 0
                         else 280 + period + index
                     ),
                     "eta_gtu": 28 - period,
@@ -126,7 +126,7 @@ class DegradationSummaryChartTest(unittest.TestCase):
         self.assertEqual(degradation_chart.anchor._from.col, 25)  # Z2
         self.assertEqual(degradation_chart.anchor._from.row, 1)
         self.assertEqual(degradation_chart.y_axis.scaling.min, 0)
-        self.assertGreater(degradation_chart.y_axis.scaling.max, 1700)
+        self.assertGreater(degradation_chart.y_axis.scaling.max, 570)
         self.assertEqual(degradation_chart._charts[1].y_axis.scaling.min, 65)
         self.assertEqual(degradation_chart._charts[1].y_axis.scaling.max, 100)
         self.assertEqual(
@@ -177,7 +177,7 @@ class DegradationSummaryChartTest(unittest.TestCase):
         self.assertIn(DATA_SHEET_NAME, standalone.sheetnames)
         self.assertLess(standalone["Графики"].max_column, 62)
 
-    def test_low_vna_and_high_fuel_fit_their_axes_without_changing_values(self):
+    def test_low_vna_is_visible_and_invalid_fuel_does_not_expand_the_scale(self):
         values = pd.DataFrame({
             "period": [1, 1, 2, 2],
             "date": pd.to_datetime(["2026-01-01", "2026-01-02", "2026-03-01", "2026-03-02"]),
@@ -203,9 +203,9 @@ class DegradationSummaryChartTest(unittest.TestCase):
         chart = saved["Графики"]._charts[0]
         self.assertEqual(chart._charts[1].y_axis.scaling.min, 0)
         self.assertEqual(chart._charts[1].y_axis.scaling.max, 100)
-        self.assertGreater(chart.y_axis.scaling.max, 1343)
+        self.assertLess(chart.y_axis.scaling.max, 600)
         self.assertEqual(saved[DATA_SHEET_NAME]["E15"].value, 1.2)
-        self.assertEqual(saved[DATA_SHEET_NAME]["C16"].value, 1343.)
+        self.assertIsNone(saved[DATA_SHEET_NAME]["C16"].value)
         self.assertEqual(saved[DATA_SHEET_NAME]["F15"].value, 100)
         labels = [series.tx.v for series in chart.series if series.xVal.numLit is not None]
         self.assertEqual(labels.count("ΔηГТУ = ↓ отсутствует"), 2)

@@ -34,6 +34,7 @@ from compressor_degradation_chart import (
     prepare_compressor_plots, selected_compressor_pairs, compressor_pair_point_counts,
 )
 from compressor_preview import render_compressor_preview
+from degradation_preview import degradation_preview
 from pressure_probe import pressure_probe_payload
 from time_axis import DateValidationError
 from vna_regression import VNARegressionChoice
@@ -404,6 +405,7 @@ class DesktopController(QObject):
         self._regression_events = PreviewEvents(self)
         self._regression_events.completed.connect(self._finish_vna_regressions)
         self._vna_regression_job = None
+        self._degradation_revision = 0
         self.dialog, self.period_request = None, None
         self.messages, self.files = Messages(window), FileDialogs(window)
         replacements = {"filedialog": self.files, "messagebox": self.messages,
@@ -566,16 +568,30 @@ class DesktopController(QObject):
         snapshot = self.last_result
         if {n: choice for n, choice in choices.items() if choice.mode != "auto"} == snapshot.vna_regression_choices:
             return
+        self._start_regression_update(lambda: snapshot.with_vna_regressions(choices), "Пересчёт регрессий ВНА")
+
+    def _apply_degradation_filter(self, payload):
+        snapshot = self.last_result
+        if (snapshot is None or self.calculation_running or self.export_running or
+                payload.get("revision") != self.views.get("delta", {}).get("revision")):
+            return
+        period, metric = payload.get("period"), payload.get("metric")
+        bounds = None if payload.get("reset") is True else (payload.get("lower"), payload.get("upper"))
+        self._start_regression_update(
+            lambda: snapshot.with_degradation_filter(period, metric, bounds), "Пересчёт после фильтрации")
+
+    def _start_regression_update(self, operation, title):
+        snapshot = self.last_result
         self.calculation_running = True
         self._vna_regression_job = snapshot
         self.progress.start(10)
-        self.status_label.configure(text="Пересчёт регрессий ВНА…")
+        self.status_label.configure(text=f"{title}…")
         self._update_input_controls()
 
         def calculate():
-            result = {"snapshot": snapshot}
+            result = {"snapshot": snapshot, "title": title}
             try:
-                result["updated"] = snapshot.with_vna_regressions(choices)
+                result["updated"] = operation()
             except Exception as error:
                 result.update(error=str(error), traceback=traceback.format_exc())
             try:
@@ -598,11 +614,23 @@ class DesktopController(QObject):
             return
         if "error" in result:
             self._append_log(result["traceback"])
-            self.messages.showerror("Пересчёт регрессий ВНА", result["error"])
+            self.messages.showerror(result.get("title", "Пересчёт регрессий ВНА"), result["error"])
             return
         self.last_result = updated = result["updated"]
         self._show_table("delta", updated.pressure_chart.degradation_deltas)
         self._show_table("economics", dict(updated.sections)["Экономика"])
+        if updated.pressure_chart.rh_results is not result["snapshot"].pressure_chart.rh_results:
+            chart = updated.pressure_chart
+            figure = (workflow.plot_selected_windows(chart.rh_values, chart.rh_results, show=False)
+                      if chart.rh_results else None)
+            if figure is None:
+                old = self.figures.pop("rh", None)
+                if old is not None:
+                    workflow.plt.close(old)
+                self.set_view("rh", {"type": "table", "columns": ["РХ"],
+                                     "rows": [["Недостаточно пригодных окон"]]})
+            else:
+                self._show_figure("rh", figure)
         self._append_log("\nПересчитаны регрессии деградации и экономики.\n" +
                          updated.vna_regression_summary.to_string(index=False) + "\n")
 
@@ -678,7 +706,14 @@ class DesktopController(QObject):
             for row in table.itertuples(index=False, name=None)]}
 
     def _show_table(self, key, table):
-        self.set_view(key, {"type": "table", **self._table(table, key)})
+        formatted = self._table(table, key)
+        if key == "delta" and self.last_result is not None:
+            self._degradation_revision += 1
+            self.set_view(key, {"type": "degradation", "table": formatted,
+                                "revision": self._degradation_revision,
+                                "plot": degradation_preview(self.last_result)})
+        else:
+            self.set_view(key, {"type": "table", **formatted})
 
     def _show_top10_tables(self, results):
         self._top10_results = results
@@ -945,6 +980,9 @@ class DesktopController(QObject):
             return
         if name == "vnaRegressions":
             self.open_vna_regressions()
+            return
+        if name == "degradationFilter":
+            self._apply_degradation_filter(payload)
             return
         actions = {"file": self.choose_file, "raw": self.choose_raw_file,
                    "bookMapping": self.review_book_mapping,

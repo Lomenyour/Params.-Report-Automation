@@ -8,6 +8,7 @@ import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scr'))
 from economics import calculate_economics, POWER_HOURS, FUEL_HOURS
+from degradation_filters import DegradationFilter
 from data_assembly import AssembledData, apply_economic_columns
 
 
@@ -27,6 +28,21 @@ def calculate(data, **kwargs):
 
 
 class PeriodEconomicsTest(unittest.TestCase):
+    def test_confirmed_mask_overrides_reconstructed_fuel_specific(self):
+        data = fixture(5)
+        data['fuel'] = data.fuel_specific * data.power
+        data.loc[2, 'fuel_specific'] = np.nan
+        date = data.loc[2, 'date']
+        band = DegradationFilter(1, 'fuel_specific', 0., 301., frozenset({date}))
+        baseline = calculate(data)
+        self.assertTrue(baseline['row_losses'].fuel_eligible.iloc[2])
+        changed = calculate(data, filters=(band,))
+        self.assertFalse(changed['row_losses'].fuel_eligible.iloc[2])
+        self.assertTrue(changed['row_losses'].power_eligible.iloc[2])
+        self.assertTrue(np.isnan(changed['row_losses'].fuel_loss_nm3.iloc[2]))
+        self.assertEqual(changed['annualization_hours'], {'underproduction': 2.5, 'fuel': 2.0})
+        self.assertAlmostEqual(changed['periods'][0]['Перерасход, нм³'],393.5)
+
     def test_rows_odd_tail_and_excel_contributions_are_not_lost(self):
         data=fixture(5);before=data.copy(deep=True)
         result=calculate(data);p=result['periods'][0];rows=result['row_losses']

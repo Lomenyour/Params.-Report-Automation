@@ -1,8 +1,10 @@
 """Only a completed calculation updates the station's persistent tariffs."""
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -12,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scr'))
 from calculation_snapshot import CalculationSnapshot
 from desktop_controller import DesktopController
 from station_profiles import JsonStationRepository, StationTariffs, catalog_path
+from test_vna_regression_modes import fixture
 
 
 class TariffStoreTests(unittest.TestCase):
@@ -152,6 +155,71 @@ class TariffLifecycleTests(unittest.TestCase):
         self.assertEqual(self.c.electricity_tariff_var.get(), '')
         self.c.messages.showwarning.assert_called_once()
         self.assertEqual(self.path.read_text(encoding='utf-8'), 'broken')
+
+    def seed_economics(self):
+        snapshot = fixture()
+        snapshot = replace(snapshot, tariffs_station_id='syz_tec',
+                           pressure_chart=replace(snapshot.pressure_chart, vna_top10=[]))
+        self.c._set_tariff_fields(snapshot.station_tariffs)
+        self.c._show_results({'snapshot': snapshot, 'economics_table': dict(snapshot.sections)['Экономика']})
+        return snapshot
+
+    def tariff_edit(self, gas='7,573'):
+        return {'action': 'accept', 'values': {
+            'gas_rub_per_nm3': gas, 'electricity_rub_per_mwh': '2366.6',
+            'electricity_cost_rub_per_mwh': '700'}}
+
+    def wait_for_tariffs(self):
+        deadline = time.monotonic() + 5
+        while self.c.calculation_running and time.monotonic() < deadline:
+            _application.processEvents()
+            time.sleep(.005)
+        self.assertFalse(self.c.calculation_running)
+
+    def test_economics_dialog_recalculates_and_refreshes_saved_and_sidebar_tariffs(self):
+        snapshot = self.seed_economics()
+        other = StationTariffs(9., 2000., 800.)
+        self.c.station_repository.save_tariffs('izhevsk_tec', other)
+        self.c.gas_tariff_var.set('999')
+        self.c.dispatch('editTariffs', '{}')
+        self.assertEqual(self.c.dialog.payload['values']['gas_rub_per_nm3'], '2')
+        self.c.resolve_dialog(self.tariff_edit())
+        self.wait_for_tariffs()
+        self.c.messages.showerror.assert_not_called()
+        updated = self.c.last_result
+        self.assertIsNot(updated, snapshot)
+        self.assertEqual(updated.station_tariffs, StationTariffs(7.573, 2366.6, 700.))
+        self.assertEqual(self.c.gas_tariff_var.get(), '7,573')
+        self.assertEqual(self.c.electricity_tariff_var.get(), '2366,6')
+        self.assertEqual(self.c.electricity_cost_var.get(), '700')
+        self.assertEqual(self.c.views['economics']['rows'], self.c._table(dict(updated.sections)['Экономика'])['rows'])
+        fresh = JsonStationRepository(catalog_path(), tariff_store=self.path)
+        self.assertEqual(fresh.get_tariffs('syz_tec'), updated.station_tariffs)
+        self.assertEqual(fresh.get_tariffs('izhevsk_tec'), other)
+
+    def test_economics_dialog_invalid_cancel_recalculation_and_write_failures_keep_snapshot(self):
+        snapshot = self.seed_economics()
+        previous = self.path.read_bytes()
+        self.c.dispatch('editTariffs', '{}')
+        for invalid in ('', '-1', 'NaN', 'Infinity'):
+            with self.subTest(invalid=invalid):
+                self.c.resolve_dialog(self.tariff_edit(invalid))
+                self.assertIsNotNone(self.c.dialog)
+                self.assertFalse(self.c.calculation_running)
+        self.assertEqual(self.c.messages.showerror.call_count, 4)
+        self.c.resolve_dialog({'action': 'cancel'})
+        self.assertEqual(self.path.read_bytes(), previous)
+        for method, error in [(patch.object(CalculationSnapshot, 'with_tariffs'), ValueError('calculation')),
+                              (patch.object(self.c.station_repository, 'save_tariffs'), OSError('locked'))]:
+            with self.subTest(error=error), method as operation:
+                operation.side_effect = error
+                self.c.dispatch('editTariffs', '{}')
+                self.c.resolve_dialog(self.tariff_edit())
+                self.wait_for_tariffs()
+                self.c.messages.showerror.assert_called()
+                self.assertIs(self.c.last_result, snapshot)
+                self.assertEqual(self.c.gas_tariff_var.get(), '2')
+                self.assertEqual(self.path.read_bytes(), previous)
 
 
 if __name__ == '__main__':

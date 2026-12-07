@@ -396,6 +396,7 @@
           send, revision:data.revision, selection:degradationSelection,
           busy:Boolean(model?.running || model?.exporting),
         });
+        viewport.querySelectorAll('select').forEach(select => GtuChoiceField.enhanceSelect(select,{root}));
       } else viewport.append(element('p','gtu-caption','Нет точек в выбранных режимах ВНА.'));
     } else if (data.type === 'figure') {
       const hasProbe = selected === 'pressure' && data.probe;
@@ -442,6 +443,12 @@
       image.src = data.src;
       viewport._resizeFigure = resize;
     } else if (data.type === 'table') {
+      if (selected === 'economics') {
+        const edit = element('button', 'gtu-action', 'Изменить тарифы');
+        edit.type = 'button'; edit.dataset.action = 'editTariffs';
+        edit.disabled = !model?.canEditTariffs;
+        heading.append(edit);
+      }
       title.append(element('p', '', `${data.rows.length} строк`));
       viewport.append(makeTable(data));
     } else {
@@ -503,10 +510,12 @@
     else if (!views[selected]) emptyState();
     paintPeriodEvents();
     paintRegressionAction();
+    const editTariffs = panel.querySelector('[data-action="editTariffs"]');
+    if (editTariffs) editTariffs.disabled = !model.canEditTariffs;
     GtuChoiceField.sync(root);
   }
   function closeDialogLocally() {
-    const opener = {periodEvents:'periodEvents', vnaRegressions:'vnaRegressions'}[dialogPayload?.kind];
+    const opener = {periodEvents:'periodEvents', vnaRegressions:'vnaRegressions', tariffs:'editTariffs'}[dialogPayload?.kind];
     GtuChoiceField.close();
     layer.hidden = true; layer.replaceChildren(); layer.classList.remove('periods');
     root.querySelector('.gtu-settings').inert = false;
@@ -616,6 +625,7 @@
     const periods = payload.kind === 'periods';
     const periodEvents = payload.kind === 'periodEvents';
     const vnaRegressions = payload.kind === 'vnaRegressions';
+    const tariffs = payload.kind === 'tariffs';
     const floating = periods || vnaRegressions;
     layer.classList.toggle('periods', floating);
     root.querySelector('.gtu-settings').inert = !periods;
@@ -645,7 +655,7 @@
     const description = element(gasPassport ? 'li' : 'p');
     description.textContent = periods ? 'Проверьте автоматическую разбивку. Одна строка — один период: дата начала; дата конца. График остаётся доступен.' : payload.kind === 'events' ? 'Каждая строка: дата; подпись события. Например: 01.05.2026; Замена ВЛО. Можно указать время.' : payload.kind === 'gasPassport' ? 'Значения относятся к указанным ТЭЦ и ГТ. Допустимы точка и запятая. Состав — молярные доли 0..1; пустые компоненты не сохраняются.' : 'Проверьте каналы, колонки листа «Данные» и коэффициенты перевода единиц. Колонку можно ввести вручную по букве.';
     const introduction = gasPassport ? element('ul', 'gtu-passport-notes gtu-caption') : body;
-    if (!periodEvents && !vnaRegressions) introduction.append(description);
+    if (!periodEvents && !vnaRegressions && !tariffs) introduction.append(description);
     if (gasPassport) body.append(introduction);
     if (payload.note) introduction.append(element(gasPassport ? 'li' : 'p','gtu-caption',payload.note));
     if (payload.kind === 'corrections') {
@@ -655,6 +665,7 @@
     let addPeriodEvent = null;
     let regressionValues = [];
     let gasFallback = null;
+    const tariffInputs = [];
     const mappingInputs = [];
     const gasInputs = [];
     const gasEntries = [];
@@ -665,6 +676,23 @@
       addPeriodEvent = periodEventForm(payload, body);
     } else if (vnaRegressions) {
       regressionValues = regressionFields(body, payload.periods);
+    } else if (tariffs) {
+      const fields = element('div', 'gtu-tariffs');
+      for (const [key, title, unit] of [
+        ['gas_rub_per_nm3', 'Газ', 'руб/нм³'],
+        ['electricity_rub_per_mwh', 'Электроэнергия', 'руб/МВт·ч'],
+        ['electricity_cost_rub_per_mwh', 'Себестоимость ЭЭ', 'руб/МВт·ч'],
+      ]) {
+        const row = element('div', 'gtu-tariff');
+        const label = element('label', '', title);
+        const input = element('input', 'gtu-field');
+        input.id = `tariff-${key}`; input.inputMode = 'decimal';
+        input.value = payload.values[key];
+        label.htmlFor = input.id; label.append(element('small', '', unit));
+        row.append(label, input); fields.append(row);
+        tariffInputs.push({key, input});
+      }
+      body.append(fields);
     } else if (payload.kind === 'bookMapping') {
       description.textContent='Проверьте сохранённый маппинг ТЭЦ/ГТ. Измеренные столбцы принимают данные датчиков, расчётные вычисляются по формулам, служебные содержат дату и наработку.';
       const toolbar=element('div','gtu-book-toolbar'), formulasButton=element('button','gtu-action','Показать расчётные формулы');
@@ -959,7 +987,7 @@
     }
     const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : periodEvents || payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
     cancel.onclick = () => send('dialog', {action: periods ? 'auto' : 'cancel'});
-    const accept = element('button', 'gtu-action gtu-primary', vnaRegressions ? 'Пересчитать регрессии' : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
+    const accept = element('button', 'gtu-action gtu-primary', tariffs ? 'Пересчитать' : vnaRegressions ? 'Пересчитать регрессии' : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
     accept.onclick = () => { if (mappingInputs.some(({factor}) => !factor.reportValidity())) return;
       if (vnaRegressions) { send('dialog', {action:'accept', choices:regressionValues.map(get => get())}); return; }
       if(payload.kind==='gasPassport') {
@@ -971,7 +999,7 @@
         const invalid=gasEntries.find(entry=>entry.chError);
         if(invalid){invalid.section.open=true;invalid.status.scrollIntoView({block:'center'});return;}
       }
-      const result={action: periods ? 'manual' : 'accept', text: editor?.value || '', rows: mappingInputs.map(({target, factor, sourceUnit, targetUnit, offset}) => ({target:target.value, factor:factor.value,source_unit:sourceUnit.value,target_unit:targetUnit.value,offset})), values:Object.fromEntries([...gasInputs,...coefficientInputs].map(({key, input}) => [key, input.value]))};
+      const result={action: periods ? 'manual' : 'accept', text: editor?.value || '', rows: mappingInputs.map(({target, factor, sourceUnit, targetUnit, offset}) => ({target:target.value, factor:factor.value,source_unit:sourceUnit.value,target_unit:targetUnit.value,offset})), values:Object.fromEntries([...gasInputs,...coefficientInputs,...tariffInputs].map(({key, input}) => [key, input.value]))};
       if(payload.kind==='bookMapping')result.rows=bookRows();
       if(payload.kind==='gasPassport') result.entries=gasEntries.map(item=>({valid_from:item.from.value,valid_until:item.until.value,values:Object.fromEntries(item.fields.map(({key,input})=>[key,input.value]))})); send('dialog',result); };
     if(periodEvents || payload.kind==='bookCorrections')actions.append(cancel);else actions.append(cancel,accept);
@@ -982,6 +1010,7 @@
     requestAnimationFrame(() => (editor || dialog.querySelector('input') || (payload.kind==='bookCorrections'?cancel:accept)).focus());
     dialog.onkeydown = event => {
       if (event.key === 'Escape') { event.preventDefault(); cancel.click(); }
+      if (tariffs && !event.ctrlKey && event.key === 'Enter' && event.target.matches('input')) { event.preventDefault(); accept.click(); }
       if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); if (periodEvents) addPeriodEvent(); else accept.click(); }
       if (!floating && event.key === 'Tab') {
         const controls = [...dialog.querySelectorAll('input, textarea, select, button')]

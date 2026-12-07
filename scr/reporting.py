@@ -430,6 +430,22 @@ def _nominal_hours_context(nominal_hours):
     }
 
 
+def _tariffs_context(gas_tariff, electricity_tariff, electricity_cost):
+    return {
+        "gas_rub_per_1000_nm3": _number(gas_tariff, 3),
+        "electricity_rub_per_mwh": _number(electricity_tariff, 2),
+        "electricity_cost_rub_per_mwh": _number(electricity_cost, 2),
+    }
+
+
+def update_economics_report(context, economics_result):
+    tariffs = _tariffs_context(economics_result["gas_price_rub_per_m3"],
+                               economics_result["electricity_price_rub_per_mwh"],
+                               economics_result["electricity_cost_rub_per_mwh"])
+    return {**context, "tariffs": {**context.get("tariffs", {}), **tariffs},
+            "economics": _economics_context(economics_result)}
+
+
 def update_regression_report(context, delta_table, economics_result, *, nominal_hours=None):
     """Refresh the values derived from the accepted analytical selection."""
     periods = [{**period, "deltas": _period_delta_context(delta_table, period["number"])}
@@ -533,11 +549,7 @@ def build_report_data(
             ]} if manual_periods else {}),
         },
         "period_count": len(periods),
-        "tariffs": {
-            "gas_rub_per_1000_nm3": _number(gas_tariff, 3),
-            "electricity_rub_per_mwh": _number(electricity_tariff, 2),
-            "electricity_cost_rub_per_mwh": _number(electricity_cost, 2),
-        },
+        "tariffs": _tariffs_context(gas_tariff, electricity_tariff, electricity_cost),
         "summary": {
             "total_operating_hours": _number(input_total, 1),
             "calculated_total_hours": _number(calculated_total, 1),

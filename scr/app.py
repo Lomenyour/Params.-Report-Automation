@@ -104,6 +104,10 @@ def delta_table_for_display(table):
     return pd.concat([table, pd.DataFrame([footer])], ignore_index=True)
 
 
+def tariff_input_value(value):
+    return str(value).removesuffix('.0').replace('.', ',') if value is not None else ''
+
+
 class QueueWriter:
     """Перенаправляет print из расчёта в очередь окна."""
 
@@ -485,6 +489,14 @@ class CalculationApp(tk.Tk):
         ))
         update_status(self)
 
+    def _set_tariff_fields(self, tariffs):
+        for variable, value in (
+            (self.gas_tariff_var, tariffs.gas_rub_per_nm3 if tariffs else None),
+            (self.electricity_tariff_var, tariffs.electricity_rub_per_mwh if tariffs else None),
+            (self.electricity_cost_var, tariffs.electricity_cost_rub_per_mwh if tariffs else None),
+        ):
+            variable.set(tariff_input_value(value))
+
     def _apply_station(self, station, *, automatic: bool):
         """Меняет профиль, сбрасывает назначения датчиков и старый результат."""
         self.station_var.set(station.name if station else "")
@@ -497,12 +509,7 @@ class CalculationApp(tk.Tk):
                 tariffs = None
                 messagebox.showwarning('Тарифы не загружены',
                     f'Не удалось прочитать сохранённые тарифы. Введите их для расчёта вручную.\n{error}', parent=self)
-            for variable, value in (
-                (self.gas_tariff_var, tariffs.gas_rub_per_nm3 if tariffs else None),
-                (self.electricity_tariff_var, tariffs.electricity_rub_per_mwh if tariffs else None),
-                (self.electricity_cost_var, tariffs.electricity_cost_rub_per_mwh if tariffs else None),
-            ):
-                variable.set(str(value).removesuffix('.0').replace('.', ',') if value is not None else '')
+            self._set_tariff_fields(tariffs)
             self.station_hint.configure(text=(
                 "Определена по имени файла; можно изменить."
                 if automatic else "Выбрана вручную. Тарифы можно изменить."
@@ -923,7 +930,7 @@ class CalculationApp(tk.Tk):
                 f"{title.capitalize()} должен быть числом."
             ) from error
         if not np.isfinite(tariff) or tariff < 0:
-            raise ValueError(f"{title.capitalize()} не может быть отрицательным.")
+            raise ValueError(f"Укажите конечное неотрицательное число для {title}.")
         return tariff
 
     def _calculation_worker(

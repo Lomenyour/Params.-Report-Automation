@@ -368,6 +368,9 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog-actions { flex-shrink: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 #desktop .gtu-dialog p { line-height: 1.6; }
 #desktop .gtu-dialog[data-kind="periodEvents"] { width:min(460px,100%); }
+#desktop .gtu-dialog[data-kind="tariffs"] { width:min(410px,100%); }
+#desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariffs { padding:5px; }
+#desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariff { grid-template-columns:minmax(0,1fr) minmax(84px,39%); }
 #desktop .gtu-dialog[data-kind="periodEvents"] .gtu-dialog-body { padding:5px; }
 #desktop .gtu-period-event-form, #desktop .gtu-period-event-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
 #desktop .gtu-period-event-form { gap:12px; }
@@ -484,13 +487,24 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
   align-items: center;
   gap: 8px 12px;
 }
-.gtu-degradation-toolbar { position: sticky; top: 0; z-index: 2; background: var(--gtu-panel); padding-bottom: 4px; }
+.gtu-degradation-toolbar {
+  position: sticky;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 2;
+  background: var(--gtu-panel);
+  padding: 5px 5px 8px;
+}
 .gtu-degradation-controls [hidden] { display: none; }
-#desktop .gtu-degradation-controls .gtu-degradation-period { width: 144px; max-width: 100%; }
-#desktop .gtu-degradation-controls .gtu-degradation-metric { width: 172px; max-width: 100%; }
+#desktop .gtu-degradation-toolbar :focus-visible { outline-offset: 1px; }
+#desktop .gtu-degradation-controls .gtu-degradation-period { width: 174px; max-width: 100%; }
+#desktop .gtu-degradation-controls .gtu-degradation-metric { width: 194px; max-width: 100%; }
 .gtu-degradation-option, .gtu-degradation-bound { display: inline-flex; align-items: center; gap: 6px; }
 #desktop .gtu-degradation-bound input { width: 88px; }
-.gtu-degradation-status { margin: 8px 0; }
+.gtu-degradation-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.gtu-degradation-status { flex: 1 1 220px; line-height: 1.5; }
+.gtu-degradation-zoom { display: flex; gap: 6px; margin-inline-start: auto; }
+#desktop .gtu-degradation-zoom .gtu-action { min-height: 30px; padding: 3px 9px; }
 .gtu-degradation-chart { display: block; width: 100%; min-width: 680px; height: auto; touch-action: none; }
 .gtu-degradation-legend { justify-content: center; margin: 8px 0 4px; }
 .gtu-degradation-legend span { display: inline-flex; align-items: center; gap: 6px; }

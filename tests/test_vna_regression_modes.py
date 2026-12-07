@@ -73,6 +73,33 @@ def fixture(assembled=False, spikes=False):
 
 
 class VNARegressionModesTest(unittest.TestCase):
+    def test_tariff_recalculation_preserves_filtered_quantities_and_updates_exports(self):
+        for assembled in (False, True):
+            with self.subTest(assembled=assembled):
+                snapshot = fixture(assembled=assembled, spikes=True)
+                snapshot = snapshot.with_vna_regressions({1: VNARegressionChoice('range', 63., 64.)})
+                snapshot = snapshot.with_degradation_filter(1, 'fuel_specific', (280., 400.))
+                tariffs = StationTariffs(7.573, 2366.6, 700.)
+                updated = snapshot.with_tariffs(tariffs)
+                original, recalculated = (dict(result.sections)['Экономика'] for result in (snapshot, updated))
+                self.assertIs(updated.pressure_chart, snapshot.pressure_chart)
+                self.assertIs(updated.data, snapshot.data)
+                self.assertIs(updated.vna_regression_summary, snapshot.vna_regression_summary)
+                self.assertEqual(updated.vna_regression_choices, snapshot.vna_regression_choices)
+                self.assertEqual(updated.station_tariffs, tariffs)
+                self.assertIs(updated.with_tariffs(tariffs), updated)
+                pd.testing.assert_frame_equal(original.drop(columns=['Перерасход, руб', 'Недовыработка, руб', 'Общие издержки, руб']),
+                                              recalculated.drop(columns=['Перерасход, руб', 'Недовыработка, руб', 'Общие издержки, руб']))
+                self.assertGreater(recalculated.iloc[0]['Перерасход, нм³'], 0)
+                self.assertGreater(recalculated.iloc[0]['Недовыработка, МВт·ч'], 0)
+                np.testing.assert_allclose(recalculated['Перерасход, руб'], recalculated['Перерасход, нм³'] * 7.573)
+                np.testing.assert_allclose(recalculated['Недовыработка, руб'], recalculated['Недовыработка, МВт·ч'] * (2366.6 - 700))
+                self.assertNotEqual(updated.report_data['economics']['annualized'], snapshot.report_data['economics']['annualized'])
+                self.assertEqual(updated.report_data['tariffs']['gas_rub_per_1000_nm3'], '7,573')
+                restored = updated.with_degradation_filter(1, 'fuel_specific', None)
+                self.assertEqual(restored.station_tariffs, tariffs)
+                self.assertEqual(restored.report_data['tariffs'], updated.report_data['tariffs'])
+
     def test_manual_fuel_exclusions_are_shared_and_reversible_after_vna_changes(self):
         original = fixture(spikes=True)
         chart = original.pressure_chart

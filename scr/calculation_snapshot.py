@@ -35,6 +35,26 @@ class CalculationSnapshot:
     vna_regression_choices: dict[int, VNARegressionChoice] = field(default_factory=dict)
     regression_date_column: str | None = None
 
+    def with_tariffs(self, tariffs: StationTariffs) -> CalculationSnapshot:
+        """Update monetary results with the selection and loss columns already accepted."""
+        import numpy as np
+        from reporting import update_economics_report
+        from vna_regression import resolve_vna_regression_windows
+
+        chart = self.pressure_chart
+        if chart is None or chart.rh_values is None or self.station_tariffs is None:
+            raise ValueError("Сначала выполните расчёт экономики.")
+        if tariffs == self.station_tariffs:
+            return self
+        windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, self.vna_regression_choices)
+        economics = self._calculate_economics(tariffs, chart.degradation_deltas, windows, chart.degradation_filters)
+        table = economics["table"]
+        if np.isinf(table.filter(regex=r", руб$").to_numpy(dtype=float)).any():
+            raise ValueError("Издержки выходят за числовой диапазон. Проверьте тарифы.")
+        return replace(self, station_tariffs=tariffs,
+                       sections=[(key, table if key == "Экономика" else result) for key, result in self.sections],
+                       report_data=update_economics_report(self.report_data, economics))
+
     def with_vna_regressions(self, choices: dict[int, VNARegressionChoice]) -> CalculationSnapshot:
         return self._with_regression_selection(choices, getattr(self.pressure_chart, "degradation_filters", ()))
 
@@ -68,12 +88,10 @@ class CalculationSnapshot:
         """Update every output from one accepted selection, retaining the input measurements."""
         import pandas as pd
         from data_assembly import AssembledData, apply_economic_columns
-        from economics import calculate_economics
         from reporting import update_regression_report
         from RH_raschet import build_boundary_delta_table, calculate_nominal_hours, calculate_rh_windows
         from degradation_chart import DATA_COLUMNS
         from degradation_filters import quality_values
-        from time_axis import book_date_location
         from vna_regression import REGRESSION_SECTION, resolve_vna_regression_windows, vna_regression_summary
 
         chart = self.pressure_chart
@@ -88,15 +106,7 @@ class CalculationSnapshot:
 
         delta = build_boundary_delta_table(chart.rh_values, chart.periods,
                                            chart.degradation_values, vna_windows=windows, filters=filters)
-        economics = calculate_economics(
-            chart.rh_values, chart.periods,
-            gas_price_rub_per_m3=tariffs.gas_rub_per_nm3,
-            electricity_price_rub_per_mwh=tariffs.electricity_rub_per_mwh,
-            electricity_cost_rub_per_mwh=tariffs.electricity_cost_rub_per_mwh,
-            vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows, filters=filters,
-            date_location=book_date_location(self.input_files[0] if self.input_files else None,
-                                             self.regression_date_column),
-        )
+        economics = self._calculate_economics(tariffs, delta, windows, filters)
         summary = vna_regression_summary(chart.periods, delta, economics, choices)
         data = replace(self.data, values=self.data.values.copy())
         if isinstance(data, AssembledData):
@@ -138,6 +148,21 @@ class CalculationSnapshot:
                                    rh_results=rh_results),
             report_data=update_regression_report(self.report_data, delta, economics, nominal_hours=nominal),
             vna_regression_summary=summary, vna_regression_choices=choices,
+        )
+
+    def _calculate_economics(self, tariffs, delta, windows, filters):
+        from economics import calculate_economics
+        from time_axis import book_date_location
+
+        chart = self.pressure_chart
+        return calculate_economics(
+            chart.rh_values, chart.periods,
+            gas_price_rub_per_m3=tariffs.gas_rub_per_nm3,
+            electricity_price_rub_per_mwh=tariffs.electricity_rub_per_mwh,
+            electricity_cost_rub_per_mwh=tariffs.electricity_cost_rub_per_mwh,
+            vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows, filters=filters,
+            date_location=book_date_location(self.input_files[0] if self.input_files else None,
+                                             self.regression_date_column),
         )
 
     def with_compressor_pair(self, period: int, rank: int) -> CalculationSnapshot:

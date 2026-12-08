@@ -97,8 +97,10 @@ try:
     mappings=[SensorMapping('SPEED','AN',1/60,source_unit='об/мин',target_unit='Гц'),
               SensorMapping('FLOW','AS',1/3600,source_unit='м³/ч',target_unit='м³/с'),
               SensorMapping('10MKA01FE006','',status='deferred'),
-              SensorMapping('TEMP','R',5/9,source_unit='°F',target_unit='°C',offset=unit_conversion('°F','°C')[1])]
-    dialog=MappingDialog(c,mappings,{'AN':'n, Гц','AS':'B, м³/с','AM':'cosφ','R':'Тнк, °C'},[x.source for x in mappings],set(),'izhevsk_tec');show(dialog)
+              SensorMapping('TEMP','R',5/9,source_unit='°F',target_unit='°C',offset=unit_conversion('°F','°C')[1]),
+              SensorMapping('IGV','Y',source_unit='⁰',target_unit='°')]
+    headers={'AN':'n, Гц','AS':'B, м³/с','AM':'cosφ','R':'Тнк, °C','Y':'ВНА, °'}
+    dialog=MappingDialog(c,mappings,headers,[x.source for x in mappings],set(),'izhevsk_tec');show(dialog)
     select('Колонка для 10MKA01FE006','AM — cosφ')
     select('Исходные единицы 10MKA01FE006','о.е.');select('Единицы назначения 10MKA01FE006','о.е.')
     select('Исходные единицы FLOW','кПа')
@@ -107,11 +109,17 @@ try:
     assert c.dialog is dialog and dialog.result is None
     assert not c.messages.showerror.called  # HTML rejected before dispatch; Python is checked separately.
     select('Исходные единицы FLOW','м³/ч')
+    select('Единицы назначения IGV','%')
+    message=js("document.querySelector('[aria-label=\"Коэффициент для IGV\"]').validationMessage")
+    assert 'Канал «IGV», колонка Y' in message and '° → %' in message,message
+    select('Единицы назначения IGV','°')
     js("document.querySelector('.gtu-dialog-actions .gtu-primary').click()");pump(.2)
-    assert c.dialog is None and len(dialog.result)==4
+    assert c.dialog is None and len(dialog.result)==5
     assert dialog.result[2].target=='AM' and dialog.result[2].status=='mapped'
     assert abs(dialog.result[0].factor-1/60)<1e-12 and abs(dialog.result[1].factor-1/3600)<1e-12
     assert abs(dialog.result[3].factor-5/9)<1e-12 and abs(dialog.result[3].offset+160/9)<1e-12
+    angle=dialog.result[4]
+    assert (angle.target,angle.source_unit,angle.target_unit,angle.factor,angle.offset)==('Y','°','°',1.,0.)
     assert not errors,errors
     print('PASS: viewport bounds, upward popup, scrolling/End, reopening/reselection, unit dropdowns, inch pressures, six temperature directions and visible offsets, real affine confirmation, incompatible pair blocking, manual cosphi confirmation')
 finally:

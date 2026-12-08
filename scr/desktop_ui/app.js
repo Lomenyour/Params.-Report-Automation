@@ -671,7 +671,14 @@
     const gasEntries = [];
     const coefficientInputs = [];
     const bookInputs = [];
-    const bookRows=()=>bookInputs.map(item=>({column:item.data.column,role:payload.roles.find(role=>role.label===item.role.value)?.value||'',unit:item.unit.value,kind:({'Расчётный':'computed','Измеренный':'measured','Служебный':'service'})[item.kind.value],recipe:item.data.recipe}));
+    const bookRows=()=>bookInputs.map(item=>({
+      column:item.data.column,
+      role:payload.roles.find(role=>role.label===item.role.value)?.value||'',
+      unit:item.unit.value,
+      kind:({'Расчётный':'computed','Измеренный':'measured','Служебный':'service'})[item.kind.value],
+      recipe:item.data.recipe,
+      ...(!item.angleScale.hidden && {vna_angle_scale:item.angleFields.map(field=>field.value)}),
+    }));
     if (periodEvents) {
       addPeriodEvent = periodEventForm(payload, body);
     } else if (vnaRegressions) {
@@ -703,6 +710,7 @@
       const table=element('table','gtu-mapping-table gtu-book-table'), head=table.createTHead().insertRow();
       ['Колонка книги','Параметр','Единицы','Тип'].forEach(title=>head.append(element('th','',title)));
       const tbody=table.createTBody();
+      const angleAliases=(payload.unit_catalog||[]).find(unit=>unit.symbol==='°')?.aliases||['°'];
       payload.rows.forEach(data=>{
         const row=tbody.insertRow();row.insertCell().textContent=`${data.column} — ${data.header || 'Без заголовка'}`;
         const selectedRole=payload.roles.find(role=>role.value===data.role)?.label || payload.roles[0].label;
@@ -711,7 +719,23 @@
         const unit=GtuChoiceField.create({root,choices:units,value:data.unit,label:`Единицы ${data.column}`,editable:true});
         const kinds={measured:'Измеренный',computed:'Расчётный',service:'Служебный'};
         const kind=GtuChoiceField.create({root,choices:Object.values(kinds),value:kinds[data.kind],label:`Тип ${data.column}`});
-        row.insertCell().append(role);
+        const roleCell=row.insertCell();roleCell.append(role);
+        const angleScale=element('fieldset','gtu-vna-angle-scale');
+        angleScale.append(element('legend','','Линейная шкала ВНА'));
+        const angleFields=[0,100].map((percent,index)=>{
+          const label=element('label','',`Угол при ${percent} %, °`);
+          const field=element('input','gtu-field');
+          field.inputMode='decimal';field.value=data.vna_angle_scale?.[index]??'';
+          label.append(field);angleScale.append(label);
+          return field;
+        });
+        angleScale.append(element('span','gtu-caption','Укажите углы по документации ГТУ, чтобы запустить расчёт.'));
+        roleCell.append(angleScale);
+        const updateAngleScale=()=>{
+          const roleId=payload.roles.find(item=>item.label===role.input.value)?.value;
+          const unitKey=unit.input.value.trim().toLowerCase().replace(/\s+/g,'');
+          angleScale.hidden=roleId!=='vna'||!angleAliases.includes(unitKey);
+        };
         const showRole=()=>{role.input.title=role.input.value;};
         role.input.onchange=()=>{
           showRole();
@@ -719,11 +743,15 @@
           if(['date','hours_input'].includes(id))kind.input.value='Служебный';
           else if(id?.startsWith('correction_')){kind.input.value='Расчётный';if(!unit.input.value)unit.input.value='о.е.';}
           else if(kind.input.value==='Служебный')kind.input.value=data.variants?.length?'Расчётный':'Измеренный';
+          updateAngleScale();
         };
         showRole();unit.input.title=data.unit;
+        unit.input.addEventListener('input',updateAngleScale);
+        unit.input.addEventListener('change',updateAngleScale);
+        updateAngleScale();
         const unitCell=row.insertCell();unitCell.append(unit);
         row.insertCell().append(kind);
-        bookInputs.push({data,role:role.input,unit:unit.input,kind:kind.input});
+        bookInputs.push({data,role:role.input,unit:unit.input,kind:kind.input,angleScale,angleFields});
       });
       body.append(table);
       const formulaPanel=element('div','gtu-book-formulas');formulaPanel.hidden=true;body.append(formulaPanel);
@@ -852,7 +880,9 @@
             if(offset)conversion.textContent=formula;
           }
           else if (sourceUnit.value && targetUnit.value) {
-            factor.setCustomValidity('Несовместимые или неизвестные единицы. Проверьте назначение и единицы.');
+            const column=target.value.split('—')[0].trim();
+            const location=`Канал «${data.source}»${column ? `, колонка ${column}` : ''}.`;
+            factor.setCustomValidity(`${location} Несовместимые или неизвестные единицы ${sourceUnit.value} → ${targetUnit.value}. Проверьте назначение и единицы.`);
             factor.title=factor.validationMessage;
           } else factor.title='При неизвестных единицах проверьте коэффициент вручную';
         };

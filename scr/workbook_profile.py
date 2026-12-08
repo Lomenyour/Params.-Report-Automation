@@ -327,6 +327,8 @@ def suggestions(layout,station,unit):
                      'kind':'service' if role in ('date','hours_input') else previous.get('kind') if previous and not upgraded else ('computed' if variants or role in CORRECTION_ROLES or role in ('power','fuel','fuel_specific','eta_compressor','pi_k','gas_q_mass','gas_c_h') else 'measured'),
                      'recipe':selected['id'] if selected else '', 'variants':variants,'changed':changed,'unit_inferred':unit_inferred,
                      'formula_conflict':bool(variants and selected is None)})
+        if role=='vna' and rows[-1]['unit']=='°':
+            rows[-1]['vna_angle_scale']=(previous or {}).get('vna_angle_scale')
     # A calculated conversion of measured flow is a helper, not a second sensor.
     for role in set(r['role'] for r in rows if r['role']):
         candidates=[r for r in rows if r['role']==role]
@@ -337,6 +339,27 @@ def suggestions(layout,station,unit):
         for row in candidates:
             if row is not chosen: row['role']=''
     return rows
+
+
+def _parse_vna_angle_scale(raw_scale):
+    if raw_scale is None:
+        return None
+    if not isinstance(raw_scale, (list, tuple)) or len(raw_scale)!=2:
+        raise ValueError('Укажите два угла ВНА — при 0 и 100 % открытия.')
+    ends = [str(value).strip().replace(',', '.') if value is not None else '' for value in raw_scale]
+    if not any(ends):
+        return None
+    try:
+        closed, opened = map(float, ends)
+    except ValueError as error:
+        raise ValueError('Укажите числовые углы ВНА при 0 и 100 % открытия.') from error
+    if closed==opened or not np.isfinite([closed, opened, opened-closed]).all():
+        raise ValueError('Углы ВНА при 0 и 100 % открытия должны быть конечными и различаться.')
+    return [closed, opened]
+
+
+def _mapping_column_context(column, header, role):
+    return f'Лист «Данные», колонка {column} «{header or "Без заголовка"}», параметр «{ROLES[role][0]}».'
 
 
 @dataclass
@@ -374,7 +397,20 @@ class BookSetup:
                 result[row['column']]=label+', '+row['unit']
         return result
 
+    def require_vna_angle_scale(self):
+        row = self.bindings.get('vna')
+        if row is None or canonical_unit(row['unit'])!='°':
+            return None
+        scale = row.get('vna_angle_scale')
+        if scale is None:
+            context = _mapping_column_context(row['column'], row['header'], 'vna')
+            raise ValueError(f'{context} Для расчёта укажите углы при 0 и 100 % открытия '
+                             'в маппинге основной книги.')
+        return scale
+
     def canonical(self,values):
+        vna_angle_scale = self.require_vna_angle_scale()
+        angle_audit = {}
         result=pd.DataFrame(index=values.index)
         for role,row in self.bindings.items():
             if role not in ROLES or role in ('gas_density','gas_c_h','gas_q_mass','rpm','fuel_flow','relative_humidity','inlet_pressure_drop','exhaust_pressure','exhaust_temperature'):
@@ -383,7 +419,19 @@ class BookSetup:
             if role=='date': result[role]=pd.to_datetime(source,errors='coerce'); continue
             result[role]=pd.to_numeric(source,errors='coerce')
             target=ROLES[role][1]
-            if row['unit'] and target and role not in ('hours_input','q_lower'):
+            if role=='vna' and vna_angle_scale is not None:
+                closed, opened = vna_angle_scale
+                angles = result['vna'].astype(float)
+                finite = np.isfinite(angles)
+                within_scale = angles.between(min(closed, opened), max(closed, opened))
+                result['vna'] = (angles.where(within_scale) - closed) / (opened - closed) * 100
+                angle_audit = {
+                    'ВНА, угол при 0 %': f'{closed:g}°',
+                    'ВНА, угол при 100 %': f'{opened:g}°',
+                    'ВНА, углы вне шкалы': int((finite & ~within_scale).sum()),
+                    'ВНА, отсутствующие или нечисловые углы': int((~finite).sum()),
+                }
+            elif row['unit'] and target and role not in ('hours_input','q_lower'):
                 result[role] = convert_units(result[role],row['unit'],target)
         if 'p_nk_pa' not in result and 'inlet_pressure_drop' in self.bindings:
             row=self.bindings['inlet_pressure_drop']
@@ -393,6 +441,8 @@ class BookSetup:
         result['excel_row']=np.arange(len(values))+self.header_row+2
         result=result.reset_index(drop=True)
         result.attrs['inlet_pressure_kind']='absolute' if 'p_nk_pa' in self.bindings else 'drop'
+        if angle_audit:
+            result.attrs['vna_angle_audit'] = angle_audit
         return result
 
     def audit(self,source):
@@ -404,6 +454,7 @@ class BookSetup:
         working=pd.to_numeric(source['power'],errors='coerce')>LOW_POWER
         summary={'датированных строк':int(valid.size),'недатированных строк':int(dates.isna().sum()),
                  'часовой пояс':'не указан в книге' if valid.dt.tz is None else str(valid.dt.tz)}
+        summary.update(source.attrs.get('vna_angle_audit', {}))
         for key in ('power','fuel','fuel_specific','eta_compressor'):
             if key in source:
                 summary['пропуски '+ROLES[key][0]]=int(pd.to_numeric(source[key],errors='coerce').isna().sum())
@@ -581,8 +632,16 @@ def confirm(layout,station,unit,rows,*,save=True):
         if role in assigned: raise ValueError('Параметр назначен дважды: '+ROLES[role][0])
         if role: assigned.add(role)
         source_unit=str(row.get('unit','')).strip();target_unit=ROLES.get(role,('',''))[1]
-        if source_unit and target_unit and role not in ('hours_input','q_lower','gas_q_mass','gas_density','fuel_specific'):
-            unit_conversion(source_unit,target_unit)
+        is_vna_angle = role=='vna' and canonical_unit(source_unit)=='°'
+        try:
+            if is_vna_angle:
+                source_unit = '°'
+                scale = _parse_vna_angle_scale(row.get('vna_angle_scale'))
+            elif source_unit and target_unit and role not in ('hours_input','q_lower','gas_q_mass','gas_density','fuel_specific'):
+                unit_conversion(source_unit,target_unit)
+        except ValueError as error:
+            context = _mapping_column_context(col, layout.headers[col], role)
+            raise ValueError(f'{context} {error}') from error
         if role in ('date','hours_input'): kind='service'
         if kind not in ('measured','computed','service'): raise ValueError('Неизвестный тип колонки '+col)
         if kind=='service' and role not in ('date','hours_input'):
@@ -591,6 +650,8 @@ def confirm(layout,station,unit,rows,*,save=True):
             raise ValueError('Поправка должна иметь расчётный тип: '+col)
         columns.append({'column':col,'header':layout.headers[col] or '', 'role':role,
                         'unit':source_unit,'kind':kind,'mapping_version':3})
+        if is_vna_angle:
+            columns[-1]['vna_angle_scale'] = scale
     columns,recipes=calculation_recipes(layout,columns)
     missing=REQUIRED-assigned
     if not assigned.intersection({'p_nk_pa','inlet_pressure_drop'}): missing.add('p_nk_pa')

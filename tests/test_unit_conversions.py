@@ -106,8 +106,16 @@ class UnitConversionsTest(unittest.TestCase):
             self.assertEqual(load_saved_mappings('ГТ-10.xlsx',['TEMP'],station_id='syz_tec',unit='10')[0].offset,0.)
 
     def test_incompatible_and_affine_units_cannot_use_a_multiplier(self):
-        for source,target in [('кПа','кг/с'),('нм3/ч','м3/ч'),('кг/с','м3/с'),('°C','K')]:
+        for source,target in [('кПа','кг/с'),('нм3/ч','м3/ч'),('кг/с','м3/с'),('°C','K'),('°','%')]:
             with self.subTest(source=source,target=target),self.assertRaises(ValueError):unit_factor(source,target)
+
+    def test_angle_mapping_preserves_degrees_and_localizes_wrong_destination_units(self):
+        self.assertEqual(extract_unit('IGV angle in deg'), '°')
+        self.assertEqual(extract_unit('ВНА,⁰'), '°')
+        mapping = SensorMapping('IGV','AC',source_unit='deg',target_unit='°')
+        validate_mappings([mapping],['IGV'],target_headers={'AC':'ВНА,⁰'})
+        with self.assertRaisesRegex(ValueError, 'Канал «IGV», колонка AC'):
+            validate_mappings([replace(mapping,target_unit='%')],['IGV'],target_headers={'AC':'ВНА, %'})
 
     def test_destination_and_factor_are_checked_on_import(self):
         headers={'AN':'n, Гц'}

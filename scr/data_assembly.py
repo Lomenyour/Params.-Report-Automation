@@ -256,16 +256,23 @@ def validate_mappings(
                 )
         if mapping.target in seen_targets:
             raise ValueError(f"На колонку {mapping.target} назначено два канала.")
+        unit_context = f"Канал «{mapping.source}», колонка {mapping.target} листа «Данные»."
         if target_headers:
             from parameter_mapping import header_unit, unit_conversion, unit_info
             book_unit = header_unit(target_headers.get(mapping.target))
             if unit_info(book_unit) and unit_info(mapping.target_unit):
-                book_factor,book_offset=unit_conversion(book_unit,mapping.target_unit)
+                try:
+                    book_factor,book_offset=unit_conversion(book_unit,mapping.target_unit)
+                except ValueError as error:
+                    raise ValueError(f"{unit_context} {error}") from error
                 if book_factor!=1 or book_offset!=0:
-                    raise ValueError(f"Колонка {mapping.target} хранит {book_unit}. Единицы назначения должны соответствовать книге.")
+                    raise ValueError(f"{unit_context} Колонка хранит {book_unit}. Единицы назначения должны соответствовать книге.")
         if mapping.source_unit and mapping.target_unit:
             from parameter_mapping import unit_conversion
-            expected_factor,expected_offset = unit_conversion(mapping.source_unit, mapping.target_unit)
+            try:
+                expected_factor,expected_offset = unit_conversion(mapping.source_unit, mapping.target_unit)
+            except ValueError as error:
+                raise ValueError(f"{unit_context} {error}") from error
             if not np.isclose(mapping.factor, expected_factor, rtol=1e-9, atol=0):
                 raise ValueError(f"Коэффициент {mapping.source} не соответствует выбранным единицам.")
             if not np.isclose(mapping.offset,expected_offset,rtol=1e-9,atol=1e-9):

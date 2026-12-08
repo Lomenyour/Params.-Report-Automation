@@ -4,6 +4,7 @@ from tkinter import ttk, messagebox
 from tkinter.scrolledtext import ScrolledText
 
 from workbook_profile import ROLES, confirm, main_recipe, column_variants, calculation_recipes
+from unit_conversions import canonical_unit
 from workbook_formulas import references
 from workbook_model import compile_model, calculation_scope
 from formula_display import FormulaNotation, parameter_symbols
@@ -30,8 +31,12 @@ def merge_mapping_rows(layout, original, submitted):
     if len(submitted)!=len(visible) or {row.get('column') for row in submitted}!=visible:
         raise ValueError('Набор видимых колонок изменился. Повторите проверку книги.')
     changes={row['column']:row for row in submitted}
-    return [{**row,**{key:changes[row['column']].get(key,row.get(key,'')) for key in ('role','unit','kind','recipe')}}
-            if row['column'] in changes else dict(row) for row in original]
+    editable = ('role', 'unit', 'kind', 'recipe', 'vna_angle_scale')
+    rows = []
+    for row in original:
+        change = changes.get(row['column'], {})
+        rows.append({**row, **{key: change[key] for key in editable if key in change}})
+    return rows
 
 
 def formula_view(layout,rows):
@@ -107,6 +112,7 @@ def dialog_payload(layout, rows):
             'note':' '.join(warnings),
             'roles':[{'value':'','label':'Вспомогательная колонка'}]+[{'value':key,'label':value[0]} for key,value in ROLES.items()],
             'rows':[{**{key:row[key] for key in ('column','header','role','unit','kind','recipe')},
+                     'vna_angle_scale':row.get('vna_angle_scale'),
                      'variants':[{key:item.get(key) for key in ('id','formula','count','error','constant_value')} for item in row['variants']],
                      'application_owned':row['column'] in owned}
                     for row in rows if str(row['header'] or '').strip()]}
@@ -168,14 +174,37 @@ class BookMappingDialog(tk.Toplevel):
             ttk.Label(body,text=f"{row['column']} — {row['header']}",wraplength=260).grid(row=index,column=0,sticky='w',pady=4,padx=(0,12))
             role=tk.StringVar(value=ROLES[row['role']][0] if row['role'] else roles[0]);unit_var=tk.StringVar(value=row['unit'])
             kind=tk.StringVar(value=KIND_LABELS[row['kind']])
-            ttk.Combobox(body,textvariable=role,values=roles,state='readonly',height=12,width=48).grid(row=index,column=1,sticky='ew',padx=(0,12))
+            role_cell=ttk.Frame(body)
+            role_cell.grid(row=index,column=1,sticky='ew',padx=(0,12))
+            ttk.Combobox(role_cell,textvariable=role,values=roles,state='readonly',height=12,width=48).pack(fill='x')
+            angle_fields=self.angle_fields(role_cell,role,unit_var,row.get('vna_angle_scale'))
             ttk.Entry(body,textvariable=unit_var,width=14).grid(row=index,column=2,padx=(0,12))
             ttk.Combobox(body,textvariable=kind,values=list(KIND_LABELS.values()),state='readonly',width=14).grid(row=index,column=3)
-            self.fields.append((row,role,unit_var,kind))
+            self.fields.append((row,role,unit_var,kind,angle_fields))
         actions=ttk.Frame(self,padding=12);actions.pack(fill='x')
         ttk.Button(actions,text='Отмена',command=self.destroy).pack(side='right')
         ttk.Button(actions,text='Подтвердить книгу',command=self.accept).pack(side='right',padx=8)
         self.grab_set()
+
+    def angle_fields(self, parent, role, unit, saved):
+        scale = ttk.Frame(parent)
+        ends = []
+        for percent, value in zip((0, 100), saved or ('', '')):
+            field = tk.StringVar(value=value)
+            ttk.Label(scale, text=f'Угол при {percent} %, °').pack(side='left', padx=(0, 4))
+            ttk.Entry(scale, textvariable=field, width=8).pack(side='left', padx=(0, 12))
+            ends.append(field)
+
+        def update(*_):
+            if role.get()==ROLES['vna'][0] and canonical_unit(unit.get())=='°':
+                scale.pack(fill='x', pady=(4, 0))
+            else:
+                scale.pack_forget()
+
+        role.trace_add('write', update)
+        unit.trace_add('write', update)
+        update()
+        return ends
 
     def show_formulas(self):
         content='t — текущая строка, t+1 — следующая строка.\n\n'
@@ -202,5 +231,7 @@ class BookMappingDialog(tk.Toplevel):
 
     def current_rows(self):
         roles={label:key for key,(label,_) in ROLES.items()};kinds={label:key for key,label in KIND_LABELS.items()}
-        rows=[{**old,'role':roles.get(role.get(),''),'unit':unit.get(),'kind':kinds[kind.get()]} for old,role,unit,kind in self.fields]
+        rows=[{**old,'role':roles.get(role.get(),''),'unit':unit.get(),'kind':kinds[kind.get()],
+               'vna_angle_scale':[field.get() for field in angle_fields]}
+              for old,role,unit,kind,angle_fields in self.fields]
         return merge_mapping_rows(self.layout,self.rows,rows)

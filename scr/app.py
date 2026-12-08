@@ -369,7 +369,11 @@ class MappingDialog(tk.Toplevel):
                 units = getattr(self, "_unit_rows", {}).get(source)
                 source_unit, target_unit = (value.get().strip() for value in units) if units else (old.source_unit, old.target_unit)
                 if source_unit and target_unit:
-                    factor, offset = unit_conversion(source_unit, target_unit)
+                    try:
+                        factor, offset = unit_conversion(source_unit, target_unit)
+                    except ValueError as error:
+                        destination = f", колонка {target} листа «Данные»" if target else ""
+                        raise ValueError(f"Канал «{source}»{destination}. {error}") from error
                 mappings.append(replace(old, source=source, target=target, factor=factor, offset=offset, status="mapped",
                                         parameter=next((key for key,column in getattr(self,'_parameter_columns',{}).items() if column==target),
                                                        parameter_for_header(self._target_headers.get(target), self._station_id)),
@@ -851,6 +855,12 @@ class CalculationApp(tk.Tk):
             return
         if not self._ensure_book_mapping():
             return
+        try:
+            if self.book_setup is not None:
+                self.book_setup.require_vna_angle_scale()
+        except ValueError as error:
+            messagebox.showerror('Шкала ВНА', str(error), parent=self)
+            return
         importing = self.calculation_mode.get() == "import"
         raw_file_path = self.selected_raw_file if importing else None
         if importing:
@@ -970,6 +980,7 @@ class CalculationApp(tk.Tk):
                 if (book_setup.station, book_setup.unit, book_setup.stamp) != (station.id, turbine,
                         (str(file_path.resolve()), stat.st_mtime_ns, stat.st_size)):
                     raise ValueError('Основная книга или ГТУ изменились. Повторите проверку параметров.')
+                book_setup.require_vna_angle_scale()
                 print(f'Подтверждено: {len(book_setup.bindings)} параметров; '
                       f'{len(book_setup.recipes)} выражений из выбранной книги.')
                 correction_profile = None

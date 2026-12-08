@@ -31,6 +31,7 @@ _ROWS = (
     ('об/мин','rotation',1/60,('rpm','об./мин','мин-1','мин⁻¹')),
     ('тыс. об/мин','rotation',1000/60,('т.об/мин','тыс.об/мин')),
     ('Вт','power',1.,('w',)), ('кВт','power',1000.,('kw',)), ('МВт','power',1e6,('mw',)),
+    ('°','angle',1.,('⁰','град','град.','градус','градусы','deg','degree','degrees')),
     ('о.е.','fraction',1.,('о.е','о. е.','доля','доли','1','безразмерная','-')),
     ('%','fraction',.01,()),
     ('°C','temperature',1.,('°с','° c','° с','c','с','град.с','degc','celsius')),
@@ -66,7 +67,7 @@ def canonical_unit(value):
 # or an unknown т.1об/мин to об/мин. Bare digits/letters are ambiguous in descriptions.
 _SUFFIXES = tuple((re.compile(r'(?<![\w.])' + r'\s*'.join(re.escape(ch) for ch in alias) + r'\s*$', re.I), row['symbol'])
                   for alias, row in sorted(_LOOKUP.items(), key=lambda item: len(item[0]), reverse=True)
-                  if len(alias) > 1 or alias in {'%', '°'})
+                  if len(alias) > 1 or alias in {'%', '°', '⁰'})
 
 
 def extract_unit(description):

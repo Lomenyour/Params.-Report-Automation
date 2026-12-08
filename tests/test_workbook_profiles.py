@@ -190,7 +190,7 @@ class WorkbookProfileTests(unittest.TestCase):
         book=load_workbook(self.path)
         sheet=book['Данные']
         sheet['B1']='ВНА,⁰'
-        for row, angle in enumerate((40, 60, 80), start=2):
+        for row, angle in enumerate((-15, 60, 110), start=2):
             sheet[f'B{row}']=angle
             sheet[f'N{row}']=f'=B{row}/100'
         book.save(self.path)
@@ -200,7 +200,7 @@ class WorkbookProfileTests(unittest.TestCase):
         self.assertEqual(vna['unit'],'°')
         setup=wp.confirm(self.layout,'station','1',rows,save=True)
         self.assertEqual(setup.sensor_columns['vna'],'B')
-        self.assertIsNone(setup.bindings['vna']['vna_angle_scale'])
+        self.assertNotIn('vna_angle_scale',setup.bindings['vna'])
 
         date=pd.Timestamp('2026-01-01 00:30')
         raw=pd.DataFrame({'IGV':[70.]},index=[date])
@@ -210,62 +210,54 @@ class WorkbookProfileTests(unittest.TestCase):
                 station_id='syz_tec',unit='10',book_setup=setup)
         self.assertEqual(merged.headers['B'],'ВНА, °')
         self.assertEqual(merged.values.loc[date,'B'],70.)
-        with self.assertRaisesRegex(ValueError,'колонка B.*углы при 0 и 100'):
-            setup.canonical(merged.values)
-
-        vna['vna_angle_scale']=[40,80]
-        setup=wp.confirm(self.layout,'station','1',rows,save=False)
         setup.recalculate(merged.values)
         self.assertAlmostEqual(merged.values.loc[date,'N'],.70)
-        np.testing.assert_allclose(setup.canonical(merged.values).vna,[0.,75.,100.])
-        np.testing.assert_allclose(merged.values['B'].astype(float),[40.,70.,80.])
+        canonical=setup.canonical(merged.values)
+        self.assertEqual(canonical.attrs['vna_unit'],'°')
+        np.testing.assert_allclose(canonical.vna,[-15.,70.,110.])
+        np.testing.assert_allclose(merged.values['B'].astype(float),[-15.,70.,110.])
 
-    def test_vna_reversed_scale_includes_endpoints_and_audits_invalid_values(self):
+    def test_degree_vna_audits_nonfinite_values_without_clipping_the_angles(self):
         rows=wp.suggestions(self.layout,'station','1')
         vna=next(row for row in rows if row['role']=='vna')
-        vna.update(unit='deg',vna_angle_scale=[-15,-55])
+        vna.update(unit='deg')
         setup=wp.confirm(self.layout,'station','1',rows,save=False)
-        angles=[-15,-35,-55,-56,-14,np.inf,None,'ошибка']
+        angles=[-15,0,83,100,104,np.inf,None,'ошибка']
         frame=self.layout.values.iloc[np.zeros(len(angles),dtype=int)].reset_index(drop=True)
         frame['B']=angles
         frame['C']=pd.date_range('2026-01-01',periods=len(frame),freq='30min')
         before=frame.copy(deep=True)
         canonical=setup.canonical(frame)
-        np.testing.assert_allclose(canonical.vna,[0,50,100,np.nan,np.nan,np.nan,np.nan,np.nan],equal_nan=True)
+        np.testing.assert_allclose(canonical.vna,[-15,0,83,100,104,np.inf,np.nan,np.nan],equal_nan=True)
         audit=setup.audit(canonical)
-        self.assertEqual(audit['ВНА, углы вне шкалы'],2)
-        self.assertEqual(audit['ВНА, отсутствующие или нечисловые углы'],3)
+        self.assertEqual(audit['единица ВНА'],'°')
+        self.assertEqual(audit['недоступные углы ВНА'],3)
         pd.testing.assert_frame_equal(frame,before)
 
-    def test_vna_scale_is_validated_and_restored_from_station_and_portable_profiles(self):
+    def test_old_vna_calibration_is_ignored_and_portable_profiles_keep_degrees(self):
         from data_assembly import AssembledData
 
         self.layout.headers['B']='ВНА, градус'
         rows=wp.suggestions(self.layout,'station','1')
-        vna=next(row for row in rows if row['role']=='vna')
-        for invalid in (['',80],[60,60],[np.nan,80],[0,np.inf],[-1e308,1e308],['unknown',80],{}):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError,'колонка B.*[Уу]гл'):
-                vna['vna_angle_scale']=invalid
-                wp.confirm(self.layout,'station','1',rows)
-        self.assertFalse(self.store.exists())
-
-        vna['vna_angle_scale']=['30,5','80,5']
-        setup=wp.confirm(self.layout,'station','1',rows)
-        self.assertEqual(setup.bindings['vna']['vna_angle_scale'],[30.5,80.5])
-        self.assertEqual(next(row for row in wp.suggestions(self.layout,'station','1')
-                              if row['role']=='vna')['vna_angle_scale'],[30.5,80.5])
-        self.assertIsNone(next(row for row in wp.suggestions(self.layout,'station','2')
-                               if row['role']=='vna')['vna_angle_scale'])
+        wp.confirm(self.layout,'station','1',rows)
+        saved=json.loads(self.store.read_text(encoding='utf-8'))
+        old=next(row for row in saved['profiles']['station|1']['current']['columns'] if row['role']=='vna')
+        old['vna_angle_scale']=[30.5,80.5]
+        self.store.write_text(json.dumps(saved),encoding='utf-8')
+        setup=self.setup_book(save=True)
+        self.assertEqual(setup.bindings['vna']['unit'],'°')
+        self.assertNotIn('vna_angle_scale',setup.bindings['vna'])
         values=self.layout.values.copy()
-        values['B']=[30.5,55.5,80.5]
+        values['B']=[-15,55.5,104]
         data=AssembledData(values,setup.import_headers(self.layout.headers),0,0,{},[])
         path=self.root/'portable-angle.xlsx'
         save_result_workbook(data,[],path,book_profile=setup.metadata())
         portable=wp.read_layout(path)
         with patch.object(wp,'profile_path',return_value=self.root/'absent.json'):
             restored=wp.confirm(portable,'station','1',wp.suggestions(portable,'station','1'),save=False)
-        self.assertEqual(restored.bindings['vna']['vna_angle_scale'],[30.5,80.5])
-        np.testing.assert_allclose(restored.canonical(portable.values).vna,[0,50,100])
+        self.assertEqual(restored.bindings['vna']['unit'],'°')
+        self.assertNotIn('vna_angle_scale',restored.bindings['vna'])
+        np.testing.assert_allclose(restored.canonical(portable.values).vna,[-15,55.5,104])
 
     def test_vna_percent_and_fraction_keep_previous_analytical_units(self):
         rows=wp.suggestions(self.layout,'station','1')
@@ -277,7 +269,9 @@ class WorkbookProfileTests(unittest.TestCase):
                 self.assertNotIn('vna_angle_scale',setup.bindings['vna'])
                 frame=self.layout.values.copy()
                 frame['B']=value
-                np.testing.assert_allclose(setup.canonical(frame).vna,90.)
+                canonical=setup.canonical(frame)
+                self.assertEqual(canonical.attrs['vna_unit'],'%')
+                np.testing.assert_allclose(canonical.vna,90.)
 
     def test_explicit_pressure_meaning_has_priority_over_legacy_ratio_guess(self):
         from data_loader import prepare_vna_data

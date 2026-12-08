@@ -37,6 +37,7 @@ from compressor_degradation_chart import (
 )
 from rh_chart import prepare_rh_plots, add_rh_charts
 from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
+from vna_units import vna_unit
 
 PRESSURE_CHANNELS = {key: (f"{title}, Па", CHANNEL_COLORS[key]) for key, title in (
     ("vlo", "ВЛО"), ("fgo", "ФГО"), ("fso", "ФСО"), ("fto", "ФТО"), ("fgo_fto", "ФГО+ФТО"),
@@ -184,7 +185,7 @@ def _boundary_record(boundaries, number, tag):
     return None if found.empty else found.iloc[0]
 
 
-def _callout(record, keys):
+def _callout(record, keys, unit="%"):
     if record is None or str(record.get("дата", "—")) == "—":
         return "Нет подходящей граничной точки"
     date = _boundary_value(record.get("дата"), is_date=True)
@@ -198,7 +199,7 @@ def _callout(record, keys):
     for key in keys:
         title = PRESSURE_CHANNELS[key][0].removesuffix(", Па")
         lines.append(f"ΔP{title} = {value(title)} Па;")
-    lines += [f"αВНА = {value('ВНА')} %;", f"NГТУ = {value('N')} МВт."]
+    lines += [f"αВНА = {value('ВНА')} {unit};", f"NГТУ = {value('N')} МВт."]
     return "\n".join(lines)
 
 
@@ -299,7 +300,8 @@ def _boundary_tables(sheet, periods, boundaries):
                 merge(row, column + 2, column + 4)
                 label = "Дата точки" if key == "дата" else (
                     f"{key}, Па" if key in {"ВЛО", "ФГО", "ФСО", "ФТО", "ФГО+ФТО"}
-                    else f"{key}, МВт" if key in {"N", "Nприв"} else key
+                    else f"{key}, МВт" if key in {"N", "Nприв"}
+                    else "ВНА, °" if key == "ВНА" and vna_unit(boundaries) == "°" else key
                 )
                 put(row, column, label)
                 put(row, column + 2, _boundary_value(
@@ -462,7 +464,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
                    f"{period.date_start:%d.%m.%Y} - {period.date_end:%d.%m.%Y}", label=True)
         for offset, tag in enumerate(("нач", "кон")):
             add_helper([(callout_dates[index * 2 + offset], pressure_max * 0.78)],
-                       _callout(_boundary_record(source.boundaries, number, tag), keys), label=True)
+                       _callout(_boundary_record(source.boundaries, number, tag), keys, vna_unit(source.values)), label=True)
     grouped_events = {}
     for event in source.events:
         moment = pd.Timestamp(event.date)

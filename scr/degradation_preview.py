@@ -1,12 +1,11 @@
 """Chart data and controls for the interactive degradation preview."""
-import math
-
 import numpy as np
 import pandas as pd
 from openpyxl.chart.axis import NumericAxis
 
 from degradation_chart import METRICS, DATA_COLUMNS, _delta_label, _main_scale, prepare_degradation_plot
 from degradation_filters import FUEL_MAX
+from vna_units import valid_vna, vna_chart_bounds, vna_unit
 
 
 def _milliseconds(date):
@@ -22,6 +21,8 @@ def degradation_preview(snapshot):
                                     filters=chart.degradation_filters, include_original=True)
     keys = [key for key, _, _ in METRICS]
     unit_labels = dict(DATA_COLUMNS)
+    unit = vna_unit(chart.degradation_values)
+    unit_labels["vna"] = f"ВНА, {unit}"
     axis = NumericAxis()
     points = plot.points if plot is not None else pd.DataFrame(columns=keys)
     _main_scale(axis, points)
@@ -53,7 +54,7 @@ def degradation_preview(snapshot):
         window = chart.degradation_deltas.attrs.get("vna_windows", {}).get(number) if chart.degradation_deltas is not None else None
         working = (sources["period"].eq(number) if "period" in sources else
                    source_dates.between(period.date_start, period.date_end))
-        vna_rows = working & source_dates.notna() & vna.between(0, 100)
+        vna_rows = working & source_dates.notna() & valid_vna(vna, unit)
         labels = []
         lower_vna, upper_vna = None, None
         if item is not None:
@@ -62,7 +63,7 @@ def degradation_preview(snapshot):
                 _delta_label("ΔNприв", item["delta_n"], "МВт", direction=-1),
                 _delta_label("Δbприв", item["delta_b"], "нм³/МВт·ч", direction=1),
                 _delta_label("ΔηГТУ", item["delta_eta"], "%", direction=-1),
-                item["vna_rule"] or f"{lower_vna:g} % ≤ ВНА < {upper_vna:g} %",
+                item["vna_rule"] or f"{lower_vna:g} {unit} ≤ ВНА < {upper_vna:g} {unit}",
             ]
         elif window is not None:
             lower_vna, upper_vna = window.lower, window.upper
@@ -80,7 +81,8 @@ def degradation_preview(snapshot):
         "bands": [{"period": band.period, "metric": band.metric, "lower": band.lower,
                    "upper": band.upper, "count": len(band.dates)} for band in chart.degradation_filters],
         "left": [axis.scaling.min, axis.scaling.max, axis.majorUnit],
-        "right": [min(65, math.floor(points.vna.min() / 5) * 5) if points.vna.notna().any() else 65, 100],
+        "right": list(vna_chart_bounds(points.vna.to_numpy(dtype=float), unit)),
+        "vna_unit": unit,
         "time": [_milliseconds(lower), _milliseconds(upper), step * 86_400_000],
         "fuel_max": FUEL_MAX,
     }

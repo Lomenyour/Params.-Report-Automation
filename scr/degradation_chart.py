@@ -26,6 +26,7 @@ from chart_text import FONT_SIZE, rich_text, label_series
 
 from RH_raschet import _dominant_vna_interval
 from degradation_filters import FILTER_METRICS, quality_values
+from vna_units import vna_chart_bounds, vna_unit
 
 
 DATA_SHEET_NAME = "Данные деградации ГТУ"
@@ -47,6 +48,7 @@ class DegradationPlot:
     points: pd.DataFrame
     periods: list[dict]
     original_points: pd.DataFrame | None = None
+    vna_unit: str = "%"
 
 
 def prepare_degradation_plot(
@@ -140,7 +142,7 @@ def prepare_degradation_plot(
     points = pd.concat(selected_parts, ignore_index=True)
     points = points.sort_values("date", kind="stable").reset_index(drop=True)
     original = pd.concat(originals, ignore_index=True).sort_values("date", kind="stable") if originals else None
-    return DegradationPlot(points, descriptions, original)
+    return DegradationPlot(points, descriptions, original, vna_unit(values))
 
 
 def _finite(value):
@@ -200,11 +202,13 @@ def _write_data_blocks(book, plot):
         sheet.append([cell(f"Период {number}. Данные общей деградации ГТУ")])
         sheet.append([cell(
             f"{period['date_start']:%d.%m.%Y %H:%M} – {period['date_end']:%d.%m.%Y %H:%M}; "
-            + (period.get("vna_rule") or f"{period['vna_start']:g} % ≤ ВНА < {period['vna_end']:g} %")
+            + (period.get("vna_rule") or
+               f"{period['vna_start']:g} {plot.vna_unit} ≤ ВНА < {period['vna_end']:g} {plot.vna_unit}")
         )])
         sheet.append([cell(f"Точек: {len(points)}")])
         sheet.append([])
-        sheet.append([cell(title, header=True) for _, title in DATA_COLUMNS])
+        sheet.append([cell(f"ВНА, {plot.vna_unit}" if key == "vna" else title, header=True)
+                      for key, title in DATA_COLUMNS])
         first = offset + 6
         for record in points.to_dict("records"):
             row = []
@@ -311,7 +315,7 @@ def _summary_cells(sheet, plot: DegradationPlot, start_row: int, start_col: int)
         data = (
             f"Период {period['period']}",
             f"{period['date_start']:%d.%m.%Y} – {period['date_end']:%d.%m.%Y}",
-            period.get("vna_rule") or f"{period['vna_start']:.0f}–{period['vna_end']:.0f} %",
+            period.get("vna_rule") or f"{period['vna_start']:.0f}–{period['vna_end']:.0f} {plot.vna_unit}",
             period["count"],
             delta_n,
             max(-delta_n, 0.0) if delta_n is not None else None,
@@ -354,8 +358,9 @@ def _add_period_labels(chart, secondary, plot):
         moment = first + (period["points_end"] - first) / 2
         texts = (
             ("fuel_specific", _delta_label("Δbприв", period["delta_b"], "нм³/МВт·ч", direction=1)),
-            ("vna", period.get("vna_rule") or
-             f"{period['vna_start']:.1f} % ≤ ВНА < {period['vna_end']:.1f} %".replace(".", ",")),
+            ("vna", period.get("vna_rule") or (
+                f"{period['vna_start']:.1f} {plot.vna_unit} ≤ ВНА < {period['vna_end']:.1f} {plot.vna_unit}"
+            ).replace(".", ",")),
             ("power", _delta_label("ΔNприв", period["delta_n"], "МВт", direction=-1)),
             ("eta_gtu", _delta_label("ΔηГТУ", period["delta_eta"], "%", direction=-1)),
         )
@@ -489,19 +494,19 @@ def add_degradation_chart(sheet, plot: DegradationPlot,
     secondary.y_axis.crossAx = 140
     secondary.y_axis.axPos = "r"
     secondary.y_axis.delete = False
-    _axis_title(secondary.y_axis, "Положение ВНА, %")
+    _axis_title(secondary.y_axis, f"Положение ВНА, {plot.vna_unit}")
     secondary.y_axis.txPr = _text()
     secondary.y_axis.crosses = "max"
     secondary.y_axis.tickLblPos = "nextTo"
     secondary.y_axis.numFmt = "0"
     secondary.y_axis.majorGridlines = None
     secondary.y_axis.minorGridlines = None
-    secondary.y_axis.scaling.min = min(65, math.floor(plot.points["vna"].min() / 5) * 5)
-    secondary.y_axis.scaling.max = 100
-    secondary.y_axis.majorUnit = 5 if secondary.y_axis.scaling.min >= 50 else 10
+    low, high = vna_chart_bounds(plot.points["vna"].to_numpy(dtype=float), plot.vna_unit)
+    secondary.y_axis.scaling.min, secondary.y_axis.scaling.max = low, high
+    secondary.y_axis.majorUnit = (5 if low >= 50 else 10) if plot.vna_unit == "%" else max(5, 5 * math.ceil((high - low) / 50))
     secondary.visible_cells_only = False
     for number, (points, first) in blocks.items():
-        secondary.series.append(_series(data_sheet, points, first, "vna", "ВНА, %", "00A6D6", number))
+        secondary.series.append(_series(data_sheet, points, first, "vna", f"ВНА, {plot.vna_unit}", "00A6D6", number))
     _add_period_labels(main, secondary, plot)
     visible_legend.add(len(main.series))  # Первый ряд ВНА на правой оси.
     main += secondary

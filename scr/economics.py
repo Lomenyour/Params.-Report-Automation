@@ -7,11 +7,11 @@ import pandas as pd
 from degradation_filters import FUEL_MAX as B_MAX, exclusion_mask
 from periods import LOW_POWER
 from time_axis import HALF_HOUR, normalize_half_hour_dates, require_half_hour_grid, require_unique_dates
+from vna_units import dominant_vna_interval, valid_vna, vna_bin_counts, vna_unit
 
 DT_HOURS = 0.5
 B_MIN = 150.0
 T_MIN, T_MAX = -40.0, 50.0
-VNA_BIN_WIDTH = 1.0
 WORKING_SHARE = .80
 ANNUAL_HOURS = 8760.0
 POWER_HOURS = 'Учтено для недовыработки, ч'
@@ -60,29 +60,18 @@ def _working_mask(data):
 def build_vna_distribution(data):
     """Верхние целые интервалы ВНА до покрытия 80 % рабочих записей."""
     vna = _num(data, 'vna')
-    valid = _working_mask(data) & np.isfinite(vna) & (vna >= 0) & (vna <= 100)
-    counts, edges = np.histogram(vna[valid], bins=np.arange(0., 101., VNA_BIN_WIDTH))
+    unit = vna_unit(data)
+    valid = _working_mask(data) & valid_vna(vna, unit)
+    starts, counts = vna_bin_counts(vna[valid], unit)
     total = int(counts.sum())
     cumulative = np.cumsum(counts[::-1])[::-1]
     distribution = pd.DataFrame({
-        'ВНА от, %': edges[:-1], 'ВНА до, %': edges[1:], 'Записей': counts,
+        f'ВНА от, {unit}': starts, f'ВНА до, {unit}': starts + 1, 'Записей': counts,
         'Доля, %': counts / total * 100 if total else np.zeros(len(counts)),
         'Накопленная доля сверху, %': cumulative / total * 100 if total else np.zeros(len(counts)),
     })
     eligible = np.flatnonzero(cumulative >= total * WORKING_SHARE) if total else []
-    return distribution, float(edges[eligible[-1]]) if len(eligible) else None
-
-
-def _dominant_vna_interval(data):
-    if data.empty:
-        return None
-    values = _num(data, 'vna')
-    values = values[np.isfinite(values) & (values >= 0) & (values <= 100)]
-    if not values.size:
-        return None
-    counts = pd.Series(np.floor(values).astype(int).clip(max=99)).value_counts()
-    start = int(counts.index[0])
-    return float(start), float(start + 1), int(counts.iloc[0])
+    return distribution, float(starts[eligible[-1]]) if len(eligible) else None
 
 
 def _period_mask(data, number, row):
@@ -102,7 +91,9 @@ def _merge_vna(result, vna_data, location):
     right['date'] = normalize_half_hour_dates(original)
     rows = vna_data['excel_row'].to_numpy() if 'excel_row' in vna_data else None
     require_unique_dates(right.date, original, f'{location}, данные ВНА', rows)
-    return result.drop(columns=['vna'], errors='ignore').merge(right, on='date', how='left', sort=False)
+    combined = result.drop(columns=['vna'], errors='ignore').merge(right, on='date', how='left', sort=False)
+    combined.attrs["vna_unit"] = vna_unit(vna_data)
+    return combined
 
 
 def _strict_sum(values):
@@ -138,6 +129,8 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     rows = data['excel_row'].to_numpy() if 'excel_row' in data else None
     require_unique_dates(combined.date, original, location, rows)
     combined = _merge_vna(combined, vna_data, location)
+    unit = vna_unit(combined)
+    vna_column = f'Порог ВНА, {unit}'
     if not periods_df.empty:
         periods_df = periods_df.assign(**{
             column: normalize_half_hour_dates(pd.to_datetime(periods_df[column]))
@@ -182,7 +175,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         for name, table in (('power', power_distribution), ('vna', vna_distribution)):
             table = table.copy(); table.insert(0, 'Период', number)
             distributions.append((name, table))
-        vna_valid = np.isfinite(vna) & (vna >= 0) & (vna <= 100)
+        vna_valid = valid_vna(vna, unit)
         temperature_ok = np.isnan(temperature) | ((temperature > T_MIN) & (temperature < T_MAX))
         time_ok = np.isfinite(tau) & (tau >= 0)
         power_quality = working & vna_valid & temperature_ok & time_ok
@@ -196,11 +189,13 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                 in_interval = window.select(vna)
                 interval_label = f'{window.label} ({int((power_quality & in_interval).sum())})'
         else:
-            interval = _dominant_vna_interval(part.loc[power_quality])
+            interval = dominant_vna_interval(part.loc[power_quality])
             if interval is not None:
                 left, right, count = interval
-                in_interval = (vna >= left) & ((vna < right) | ((right == 100) & (vna == 100)))
-                interval_label = f'{left:.0f}–{right:.0f} % ({count})'
+                in_interval = (vna >= left) & (vna < right)
+                if unit == '%' and right == 100:
+                    in_interval |= vna == 100
+                interval_label = f'{left:.0f}–{right:.0f} {unit} ({count})'
         k_n, _, n_count = _ols(power[power_quality & in_interval], tau[power_quality & in_interval])
         k_b, _, b_count = _ols(b[fuel_quality & in_interval], tau[fuel_quality & in_interval])
         thresholds_known = np.isfinite(n_limit) and np.isfinite(vna_limit)
@@ -239,7 +234,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
             'Период': number, 'Начало': pd.Timestamp(row.date_start), 'Конец': pd.Timestamp(row.date_end),
             'Недовыработка, МВт·ч': n_mwh, 'Недовыработка, руб': n_money,
             'Перерасход, нм³': b_nm3, 'Перерасход, руб': b_money, 'Общие издержки, руб': n_money + b_money,
-            'Порог Nприв, МВт': n_limit, 'Порог ВНА, %': vna_limit,
+            'Порог Nприв, МВт': n_limit, vna_column: vna_limit,
             POWER_HOURS: n_hours, FUEL_HOURS: b_hours,
             'Статус расчёта': f'Мощность: {n_status}; газ: {b_status}',
             'k_Nприв': k_n, 'k_bприв': k_b, 'точек регрессии N': n_count,
@@ -285,13 +280,14 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         {'Период': 'Учтённые часы недовыработки: местные пороги и качество', 'Наработка, ч': n_hours},
         {'Период': 'Учтённые часы перерасхода: местные пороги и качество', 'Наработка, ч': b_hours},
     ] if periods else []
-    table = pd.DataFrame(periods + extras).reindex(columns=ECONOMICS_COLUMNS)
+    columns = [vna_column if column == 'Порог ВНА, %' else column for column in ECONOMICS_COLUMNS]
+    table = pd.DataFrame(periods + extras).reindex(columns=columns)
     return dict(table=table, annualized=annualized, total_period_hours=total_period_hours,
         annualization_hours={'underproduction': n_hours, 'fuel': b_hours}, periods=periods,
         row_losses=pd.DataFrame(row_losses),
         distribution=pd.concat([table for name, table in distributions if name == 'vna'], ignore_index=True) if distributions else pd.DataFrame(),
         power_distributions=pd.concat([table for name, table in distributions if name == 'power'], ignore_index=True) if distributions else pd.DataFrame(),
-        vna_threshold=_common_threshold(periods, 'Порог ВНА, %'),
+        vna_unit=unit, vna_threshold=_common_threshold(periods, vna_column),
         power_threshold=_common_threshold(periods, 'Порог Nприв, МВт'),
         gas_price_rub_per_m3=price, electricity_price_rub_per_mwh=electricity_price,
         electricity_cost_rub_per_mwh=electricity_cost, electricity_margin_rub_per_mwh=margin,
@@ -302,10 +298,12 @@ def print_economics(result):
     print('\n' + '=' * 90)
     print('ЭКОНОМИКА: местные пороги каждого периода; каждая пригодная строка × 0,5 ч.')
     print('Годовой знаменатель — учтённые часы соответствующего вида потерь.')
+    unit = result.get('vna_unit', '%')
+    vna_column = f'Порог ВНА, {unit}'
     for period in result['periods']:
         quality = period['quality']
         print(f'Период {period["Период"]}: Nприв ≥ {period["Порог Nприв, МВт"]:g} МВт; '
-              f'ВНА ≥ {period["Порог ВНА, %"]:g} %; {period["Статус расчёта"]}.')
+              f'ВНА ≥ {period[vna_column]:g} {unit}; {period["Статус расчёта"]}.')
         print(f'  Контроль: {quality}')
     display = result['table'].copy()
     numeric = display.select_dtypes(include='number').columns

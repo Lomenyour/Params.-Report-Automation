@@ -33,6 +33,8 @@ from data_loader import (
     RECORD_HOURS, load_source_data, prepare_rh_data,
     PRESSURE_KEYS, available_pressure_channels,
 )
+from vna_units import dominant_vna_interval as _dominant_vna_interval
+from vna_units import valid_vna, vna_unit
 
 
 # Windows-консоль по умолчанию работает в cp1251 и падает
@@ -676,7 +678,7 @@ def boundary_vna_rows(df, start, end, period_number=None):
     mask &= np.isfinite(power) & (power > LOW_POWER)
     working = df.loc[mask].sort_values("date", kind="stable")
     vna = pd.to_numeric(working.get("vna", pd.Series(np.nan, index=working.index)), errors="coerce")
-    valid = np.isfinite(vna) & vna.between(0, 100)
+    valid = valid_vna(vna, vna_unit(df))
     values = vna.loc[valid].sort_values(ascending=False, kind="stable")
     summary = {"working_records": len(working), "valid_records": len(values),
                "invalid_records": len(working) - len(values),
@@ -780,20 +782,21 @@ def calculate_nominal_hours(df):
     else:
         power_mask = power >= power_threshold
 
-    if "vna" in df.columns:
+    if "vna" in df.columns and vna_unit(df) == "%":
         vna = pd.to_numeric(df["vna"], errors="coerce")
         vna_mask = working & (vna >= VNA_NOMINAL_PERCENT)
     else:
         vna_mask = pd.Series(False, index=df.index)
 
+    vna_records = int(vna_mask.sum()) if vna_unit(df) == "%" else None
     return {
         "distribution": distribution,
         "power_threshold": power_threshold,
-        "vna_threshold": VNA_NOMINAL_PERCENT,
+        "vna_threshold": VNA_NOMINAL_PERCENT if vna_records is not None else None,
         "power_records": int(power_mask.sum()),
         "power_hours": float(power_mask.sum() * RECORD_HOURS),
-        "vna_records": int(vna_mask.sum()),
-        "vna_hours": float(vna_mask.sum() * RECORD_HOURS),
+        "vna_records": vna_records,
+        "vna_hours": vna_records * RECORD_HOURS if vna_records is not None else None,
     }
 
 
@@ -829,11 +832,11 @@ def print_nominal_hours_summary(df):
         f"{summary['power_hours']:.1f} ч "
         f"({summary['power_records']} записей)."
     )
-    print(
-        f"Наработка при ВНА ≥ {VNA_NOMINAL_PERCENT:.0f} %: "
-        f"{summary['vna_hours']:.1f} ч "
-        f"({summary['vna_records']} записей)."
-    )
+    title = f"Наработка при ВНА ≥ {VNA_NOMINAL_PERCENT:.0f} %"
+    if summary["vna_hours"] is None:
+        print(f"{title} — недоступна для ВНА в градусах.")
+    else:
+        print(f"{title} — {summary['vna_hours']:.1f} ч ({summary['vna_records']} записей).")
     print("=" * 78)
     return summary
 
@@ -853,7 +856,9 @@ def format_boundary_value(value):
 def build_boundary_table(df, periods_df):
     """Таблица параметров на номинале по границам периодов."""
 
-    columns = ["Период", "дата", "Порог ВНА, %", "Покрытие, %"] + [title for _, title in BOUNDARY_PARAMETERS]
+    unit = vna_unit(df)
+    vna_column = f"Порог ВНА, {unit}"
+    columns = ["Период", "дата", vna_column, "Покрытие, %"] + [title for _, title in BOUNDARY_PARAMETERS]
 
     rows = []
     summaries = {}
@@ -880,7 +885,7 @@ def build_boundary_table(df, periods_df):
         for tag, boundary in (("нач", start_row), ("кон", end_row)):
 
             record = {"Период": f"{number} {tag}",
-                      "Порог ВНА, %": summary["threshold"],
+                      vna_column: summary["threshold"],
                       "Покрытие, %": round(summary["coverage_percent"], 2)}
 
             if boundary is None:
@@ -903,24 +908,11 @@ def build_boundary_table(df, periods_df):
             rows.append(record)
 
     table = pd.DataFrame(rows, columns=columns)
+    table.attrs["vna_unit"] = unit
     table.attrs["vna_boundary_summary"] = summaries
     # Только метаданные для Word: разности до округления, без новых колонок.
     table.attrs["pressure_deltas_pa"] = pressure_deltas
     return table
-
-
-def _dominant_vna_interval(period_df):
-    """Возвращает самый частый однопроцентный интервал ВНА."""
-
-    vna = pd.to_numeric(period_df["vna"], errors="coerce")
-    vna = vna[(vna >= 0) & (vna <= 100)].dropna()
-    if vna.empty:
-        return None
-
-    interval_start = np.floor(vna).astype(int).clip(upper=99)
-    counts = interval_start.value_counts()
-    start = int(counts.index[0])
-    return float(start), float(start + 1), int(counts.iloc[0])
 
 
 def _fit_time_regression(data, value_column, period=None, filters=()):
@@ -983,6 +975,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
     vna_intervals = {}
     regression_counts = {}
     vna_windows = vna_windows or {}
+    unit = vna_unit(vna_data) if vna_data is not None else vna_unit(df)
 
     for row in periods_df.itertuples(index=False):
         period_number = int(row.period)
@@ -1014,7 +1007,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
             vna_start, vna_end, vna_count = interval
             vna_intervals[period_number] = interval
             selected = vna_period.loc[(vna >= vna_start) & (vna < vna_end)]
-            filter_label = f"{vna_start:.0f}–{vna_end:.0f} % ({vna_count})"
+            filter_label = f"{vna_start:.0f}–{vna_end:.0f} {unit} ({vna_count})"
 
         hours_start = pd.to_numeric(period_df["hours"], errors="coerce").iloc[0]
         hours_end = pd.to_numeric(period_df["hours"], errors="coerce").iloc[-1]
@@ -1080,6 +1073,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
         print(f"  ηГТУ  = {_equation(*regressions['eta'][:2])}")
 
     result = pd.DataFrame(rows)
+    result.attrs["vna_unit"] = unit
     result.attrs["period_start_values"] = period_start_values
     result.attrs["vna_intervals"] = vna_intervals
     result.attrs["vna_windows"] = dict(vna_windows)

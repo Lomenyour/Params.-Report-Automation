@@ -121,27 +121,13 @@ try:
             assert not (Path(temporary)/'profiles.json').exists()
         angle_dialog=BookMappingDialog(c,layout,rows,'station','1');c.dialog=angle_dialog
         c.dialog_changed.emit(json.dumps(angle_dialog.payload,ensure_ascii=False));pump(.15)
-        assert js("document.querySelectorAll('.gtu-vna-angle-scale:not([hidden])').length===0")
         choose('Единицы B','°')
-        assert js("""(() => {
-            const row=document.querySelector('[aria-label="Единицы B"]').closest('tr');
-            const scale=row.querySelector('.gtu-vna-angle-scale');
-            const inputWidths=[...scale.querySelectorAll('input')].map(input=>input.getBoundingClientRect().width);
-            return !scale.hidden && inputWidths.length===2 && inputWidths.every(width=>width>=80);
-        })()""")
-        js("document.querySelector('.gtu-vna-angle-scale:not([hidden]) input').value='30,5'")
+        assert js('document.querySelector(\'[aria-label="Единицы B"]\').closest("tr").querySelectorAll("input").length===3')
         js("document.querySelector('.gtu-dialog-actions .gtu-primary').click()");pump(.15)
-        assert c.dialog is angle_dialog and angle_dialog.result is None
-        assert 'колонка B' in c.messages.showerror.call_args.args[1]
-        choose('Единицы B','%')
-        assert js("document.querySelectorAll('.gtu-vna-angle-scale:not([hidden])').length===0")
-        choose('Единицы B','°')
-        assert js("document.querySelector('.gtu-vna-angle-scale:not([hidden]) input').value==='30,5'")
-        js("document.querySelector('.gtu-vna-angle-scale:not([hidden]) label:last-of-type input').value='80,5'");pump(.08)
-        window.view.grab().save(str(ROOT/'build_test/workbook-vna-angle-1200.png'))
-        js("document.querySelector('.gtu-dialog-actions .gtu-primary').click()");pump(.15)
-        assert c.dialog is None and angle_dialog.result.bindings['vna']['vna_angle_scale']==[30.5,80.5]
+        assert c.dialog is None
         assert angle_dialog.result.bindings['vna']['unit']=='°'
+        assert 'vna_angle_scale' not in angle_dialog.result.bindings['vna']
+        assert not c.messages.showerror.called
         setup=confirm(layout,'station','1',rows,save=False)
         coefficients=BookCorrectionsDialog(c,setup);pump(.15)
         assert js("document.querySelector('.gtu-dialog').dataset.kind==='bookCorrections'")
@@ -151,6 +137,6 @@ try:
         js("document.querySelector('.gtu-dialog-actions button').click()");pump(.1)
         assert c.dialog is None
     assert not errors,errors
-    print('PASS: aligned workbook mapping, formulas, read-only coefficients, bounded dropdowns, angle scale editing and validation, no settings writes')
+    print('PASS: aligned workbook mapping, formulas, read-only coefficients, bounded dropdowns, direct degrees, no settings writes')
 finally:
     window.close();application.processEvents()

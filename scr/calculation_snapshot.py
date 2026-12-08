@@ -62,6 +62,7 @@ class CalculationSnapshot:
         from degradation_chart import prepare_degradation_plot
         from degradation_filters import update_filter
         from vna_regression import VNARegressionChoice
+        from vna_units import vna_unit
 
         chart = self.pressure_chart
         if type(period) is not int or chart is None or period not in set(chart.periods["period"]):
@@ -71,7 +72,7 @@ class CalculationSnapshot:
             if bounds is None:
                 choices.pop(period, None)
             else:
-                choices[period] = VNARegressionChoice("range", *bounds)
+                choices[period] = VNARegressionChoice("range", *bounds, unit=vna_unit(chart.rh_values))
             return self.with_vna_regressions(choices)
         points = None
         if bounds is not None:
@@ -186,7 +187,7 @@ class CalculationSnapshot:
         for item in context.get("periods", []):
             if item.get("number") == period:
                 # Keep the existing Word field name for template compatibility.
-                item["vna_top1"] = _vna_top_context([selected[period]])
+                item["vna_top1"] = _vna_top_context([selected[period]], context.get("vna_unit", "%"))
         by_algorithm = dict(self.pressure_chart.compressor_pair_ranks_by_algorithm or {})
         by_algorithm[self.pressure_chart.compressor_algorithm] = choices
         return replace(self, pressure_chart=replace(self.pressure_chart, compressor_pair_ranks=choices,
@@ -220,7 +221,7 @@ class CalculationSnapshot:
         context['compressor_algorithm'] = int(algorithm)
         for period in context.get('periods', []):
             row = selected.get(period.get('number'))
-            period['vna_top1'] = _vna_top_context([row] if row is not None else None)
+            period['vna_top1'] = _vna_top_context([row] if row is not None else None, context.get("vna_unit", "%"))
         slots = self.vna_section_slots
         if not slots:
             slots = tuple((index, title, int(table.attrs['period_number']))

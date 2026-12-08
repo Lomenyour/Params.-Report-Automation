@@ -203,7 +203,10 @@ class PeriodEventsDialog(Dialog):
 
 class VNARegressionDialog(Dialog):
     def __init__(self, controller):
+        from vna_units import vna_unit
+
         snapshot = controller.last_result
+        self.unit = vna_unit(snapshot.pressure_chart.rh_values)
         summaries = snapshot.vna_regression_summary.set_index("Период").to_dict("index")
         self.numbers = set(summaries)
         periods = []
@@ -216,7 +219,7 @@ class VNARegressionDialog(Dialog):
                 "summary": summaries[number],
             })
         super().__init__(controller, {"kind": "vnaRegressions", "title": "ВНА для регрессий",
-                                      "periods": periods})
+                                      "periods": periods, "vna_unit": self.unit})
 
     def accept(self, payload):
         choices = {}
@@ -226,7 +229,7 @@ class VNARegressionDialog(Dialog):
                 if type(number) is not int or number not in self.numbers or number in choices:
                     raise ValueError("Проверьте список периодов.")
                 try:
-                    choices[number] = VNARegressionChoice(row["mode"], row.get("lower"), row.get("upper"))
+                    choices[number] = VNARegressionChoice(row["mode"], row.get("lower"), row.get("upper"), unit=self.unit)
                 except ValueError as error:
                     raise ValueError(f"Период {number}. {error}") from error
             if set(choices) != self.numbers:

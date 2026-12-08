@@ -20,6 +20,7 @@ from periods import (
     print_period_overrides_template,
 )
 from data_loader import load_source_data, prepare_rh_data, prepare_vna_data
+from vna_units import valid_vna, vna_bin_counts, vna_interval_text, vna_tenth_cells, vna_unit, vna_window_starts
 
 
 # Windows-консоль по умолчанию работает в cp1251 и падает на символах
@@ -80,7 +81,7 @@ def apply_cli_overrides():
 MAX_DELTA_T = 0.5      # °C
 MAX_DELTA_P = 5.0      # мбар = 500 Па
 
-# Поиск интервалов ВНА выполняется по сетке 0,1°. Ширина интервала
+# Поиск интервалов ВНА выполняется по сетке 0,1 в единицах канала. Ширина интервала
 # меняется от 0,1° до 1,0°. Гистограмма ниже остаётся с шагом 1°:
 # она нужна как обзор распределения и не участвует в выборе TOP-10.
 VNA_INTERVAL_STEP = 0.1
@@ -267,9 +268,9 @@ def _build_pair_result(dates, temperatures, pressures,
 
 
 def _find_flexible_vna_intervals(df):
-    """Находит пары для всех окон ВНА на сетке 0,1 п.п.
+    """Находит пары для всех окон ВНА на сетке 0,1 в единицах канала.
 
-    Окна имеют ширину от 0,1 до 1,0 п.п. Для каждого окна сохраняется
+    Окна имеют ширину от 0,1 до 1,0 в той же единице. Для каждого окна сохраняется
     наиболее удалённая по времени допустимая пара. Перекрывающиеся окна
     с разными наборами строк сохраняются, а полностью эквивалентные окна
     объединяются.
@@ -281,8 +282,8 @@ def _find_flexible_vna_intervals(df):
     повторного полного O(n²) поиска для каждого из тысяч окон.
     """
 
-    # 100 belongs to no [lower, upper) window ending at 100.
-    interval_df = df.loc[df["vna"].ge(0) & df["vna"].lt(100)].sort_values("date").reset_index(drop=True)
+    unit = vna_unit(df)
+    interval_df = df.loc[valid_vna(df["vna"], unit, include_100=False)].sort_values("date").reset_index(drop=True)
 
     dates = interval_df["date"].to_numpy(dtype="datetime64[ns]")
     date_ns = dates.astype("int64")
@@ -298,17 +299,13 @@ def _find_flexible_vna_intervals(df):
     if len(interval_df) < 2:
         return []
 
-    # Каждая точка попадает в десятую долю процентного пункта. Правая граница
+    # Каждая точка попадает в ячейку шириной 0,1. Правая граница
     # интервала открыта, как и в прежнем поиске по гистограмме.
     # Decimal edges must match the actual [lower, upper) graph selection.
     # floor(86.1 / 0.1) may otherwise put 86.1 into the excluded right edge.
-    vna_edges = np.arange(1001, dtype=float) / 10.0
-    vna_cells = np.searchsorted(vna_edges, vna_values, side="right") - 1
-    vna_cells = np.clip(vna_cells, 0, 1000 - 1)
-    groups = [np.flatnonzero(vna_cells == cell) for cell in range(1000)]
-
-    min_cell = int(vna_cells.min())
-    max_cell = int(vna_cells.max())
+    groups = {}
+    for index, cell in enumerate(vna_tenth_cells(vna_values, unit)):
+        groups.setdefault(int(cell), []).append(index)
     # Несколько разных границ могут выбрать один и тот же набор строк,
     # если между ними нет измерений. Храним только один представитель
     # каждого набора; при совпадении оставляем самое узкое окно.
@@ -318,13 +315,8 @@ def _find_flexible_vna_intervals(df):
         int(round(VNA_MIN_INTERVAL_WIDTH / VNA_INTERVAL_STEP)),
         int(round(VNA_MAX_INTERVAL_WIDTH / VNA_INTERVAL_STEP)) + 1,
     ):
-        start_min = min_cell
-        start_max = min(max_cell, 1000 - width_cells)
-        if start_min > start_max:
-            continue
-
         active_flags = np.zeros(len(interval_df), dtype=bool)
-        active_lists = [[] for _ in range(1000)]
+        active_lists = {}
         pair_heap = []
         active_count = 0
 
@@ -333,7 +325,7 @@ def _find_flexible_vna_intervals(df):
                 return
             parts = [active_lists[cell] for cell in range(
                 current_start, current_start + width_cells,
-            ) if active_lists[cell]]
+            ) if cell in active_lists]
             if not parts:
                 return
             others = np.asarray([index for part in parts for index in part], dtype=int)
@@ -362,17 +354,20 @@ def _find_flexible_vna_intervals(df):
         def add_cell(cell):
             nonlocal active_count
 
-            if cell < 0 or cell >= len(groups):
-                return
-
-            for new_index in groups[cell]:
+            for new_index in groups.get(cell, ()):
                 push_best_pair(int(new_index))
                 active_flags[new_index] = True
-                active_lists[cell].append(int(new_index))
+                active_lists.setdefault(cell, []).append(int(new_index))
                 active_count += 1
 
-        for current_start in range(start_min, start_max + 1):
-            if current_start == start_min:
+        previous_start = None
+        for current_start in vna_window_starts(groups, width_cells, unit):
+            if previous_start is None or current_start != previous_start + 1:
+                # A skipped window is empty, so no previous row can still be active.
+                active_flags.fill(False)
+                active_lists.clear()
+                pair_heap.clear()
+                active_count = 0
                 for cell in range(current_start, current_start + width_cells):
                     add_cell(cell)
             else:
@@ -380,13 +375,13 @@ def _find_flexible_vna_intervals(df):
                 # точки, кроме входящей справа ячейки. Здесь меняем окно
                 # на одну десятую и добавляем эту ячейку в его контексте.
                 leaving_cell = current_start - 1
-                leaving_indices = groups[leaving_cell]
-                if leaving_indices.size:
+                leaving_indices = active_lists.pop(leaving_cell, [])
+                if leaving_indices:
                     active_flags[leaving_indices] = False
-                    active_count -= int(leaving_indices.size)
-                active_lists[leaving_cell].clear()
+                    active_count -= len(leaving_indices)
                 add_cell(current_start + width_cells - 1)
 
+            previous_start = current_start
             # Сначала убираем из heap пары, у которых хотя бы одна точка
             # уже вышла за левую границу окна.
             while pair_heap and (
@@ -401,8 +396,8 @@ def _find_flexible_vna_intervals(df):
 
             if pair_heap:
                 _, best_i, best_j, _ = pair_heap[0]
-                start_value = current_start / 10.0
-                end_value = (current_start + width_cells) / 10.0
+                start_value = current_start / 10
+                end_value = (current_start + width_cells) / 10
                 pair = _build_pair_result(
                     dates,
                     temperatures,
@@ -417,7 +412,7 @@ def _find_flexible_vna_intervals(df):
                 pair.update({
                     "vna_from": start_value,
                     "vna_to": end_value,
-                    "vna_interval": f"{start_value:.1f}-{end_value:.1f}",
+                    "vna_interval": vna_interval_text(start_value, end_value, unit),
                     "count": int(active_count),
                     "share_percent": active_count / len(df) * 100,
                 })
@@ -444,10 +439,8 @@ def analyze_period(df, period_number, show_plot=True):
     )
     print("#" * 80)
 
-    df = df[
-        (df["vna"] >= 0)
-        & (df["vna"] <= 100)
-    ].copy()
+    unit = vna_unit(df)
+    df = df.loc[valid_vna(df["vna"], unit)].copy()
     if df.empty:
         raise ValueError("Нет корректных данных.")
 
@@ -459,12 +452,11 @@ def analyze_period(df, period_number, show_plot=True):
     print(f"Минимум VNA: {df['vna'].min():.3f}")
     print(f"Максимум VNA: {df['vna'].max():.3f}")
 
-    # Обзорная гистограмма остаётся с шагом 1 п.п.
-    bins = np.arange(0, 101, 1)
-    counts, edges = np.histogram(df["vna"], bins=bins)
+    # Обзорная гистограмма строится с шагом 1 в единице ВНА.
+    starts, counts = vna_bin_counts(df["vna"], unit)
     distribution = pd.DataFrame({
-        "vna_from": edges[:-1],
-        "vna_to": edges[1:],
+        "vna_from": starts,
+        "vna_to": starts + 1,
         "count": counts,
     })
     distribution["interval"] = (
@@ -484,10 +476,11 @@ def analyze_period(df, period_number, show_plot=True):
         align="edge",
         edgecolor="black",
     )
-    plt.xlabel("VNA, %")
+    plt.xlabel(f"VNA, {unit}")
     plt.ylabel("Количество измерений")
     plt.title("Распределение времени работы ГТУ по положению VNA")
-    plt.xticks(np.arange(0, 101, 5))
+    if unit == "%":
+        plt.xticks(np.arange(0, 101, 5))
     plt.grid(axis="y", alpha=0.3)
     apply_figure_font(figure)
     plt.tight_layout()
@@ -496,6 +489,7 @@ def analyze_period(df, period_number, show_plot=True):
 
     candidates = _find_flexible_vna_intervals(df)
     result_df = pd.DataFrame(candidates)
+    result_df.attrs["vna_unit"] = unit
 
     print(
         f"Поиск пар TOP-10: Δt ≤ {MAX_DELTA_T:g} °C, "

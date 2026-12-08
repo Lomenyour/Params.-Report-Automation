@@ -165,7 +165,7 @@ window.GtuDegradation = (() => {
         const low = values.reduce((min, value) => Math.min(min, value), Infinity);
         const high = values.reduce((max, value) => Math.max(max, value), -Infinity);
         const padding = Math.max(.01, (high - low) * .05, Math.max(Math.abs(low),Math.abs(high)) * 1e-12);
-        domain.left = domain.right = index === 3 ? [Math.max(0, low - padding), Math.min(100, high + padding)] :
+        domain.left = domain.right = index === 3 && plot.vna_unit !== '°' ? [Math.max(0, low - padding), Math.min(100, high + padding)] :
           [low - padding, high + padding];
         return;
       }
@@ -227,7 +227,7 @@ window.GtuDegradation = (() => {
       ctx.fillText(draft ? metrics[column()].label : 'Nприв, МВт · bприв, нм³/МВт·ч · ηГТУ, %',0,0); ctx.restore();
       if (!draft) {
         ctx.save(); ctx.translate(WIDTH-15,(Y0+Y1)/2); ctx.rotate(-Math.PI/2);
-        ctx.fillText('Положение ВНА, %',0,0); ctx.restore();
+        ctx.fillText(`Положение ВНА, ${plot.vna_unit || '%'}`,0,0); ctx.restore();
       }
       ctx.strokeStyle='#777'; ctx.strokeRect(X0,Y0,X1-X0,Y1-Y0);
     }
@@ -340,7 +340,7 @@ window.GtuDegradation = (() => {
 
     function validDraft() {
       return draft?.every(Number.isFinite) && (column()===3 ?
-        draft[0]>=0 && draft[1]<=100 && draft[0]<draft[1] : draft[0]<=draft[1]);
+        draft[0]<draft[1] && (plot.vna_unit==='°' || (draft[0]>=0 && draft[1]<=100)) : draft[0]<=draft[1]);
     }
 
     const span = range => range[1] - range[0];
@@ -398,7 +398,7 @@ window.GtuDegradation = (() => {
       draft = current ? [current.lower,current.upper] : (column()===3 && period().vna_bounds[0]!==null ?
         [...period().vna_bounds] : [values.reduce((low,value)=>Math.min(low,value),Infinity),
                                      values.reduce((high,value)=>Math.max(high,value),-Infinity)]);
-      if(column()===3 && draft[0]===draft[1]) draft=[0,100];
+      if(column()===3 && draft[0]===draft[1]) draft=plot.vna_unit==='°' ? [draft[0]-.1,draft[1]+.1] : [0,100];
       detail=fullView();
       updateAxes(); refresh(true);
     };

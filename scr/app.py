@@ -855,12 +855,6 @@ class CalculationApp(tk.Tk):
             return
         if not self._ensure_book_mapping():
             return
-        try:
-            if self.book_setup is not None:
-                self.book_setup.require_vna_angle_scale()
-        except ValueError as error:
-            messagebox.showerror('Шкала ВНА', str(error), parent=self)
-            return
         importing = self.calculation_mode.get() == "import"
         raw_file_path = self.selected_raw_file if importing else None
         if importing:
@@ -980,7 +974,6 @@ class CalculationApp(tk.Tk):
                 if (book_setup.station, book_setup.unit, book_setup.stamp) != (station.id, turbine,
                         (str(file_path.resolve()), stat.st_mtime_ns, stat.st_size)):
                     raise ValueError('Основная книга или ГТУ изменились. Повторите проверку параметров.')
-                book_setup.require_vna_angle_scale()
                 print(f'Подтверждено: {len(book_setup.bindings)} параметров; '
                       f'{len(book_setup.recipes)} выражений из выбранной книги.')
                 correction_profile = None

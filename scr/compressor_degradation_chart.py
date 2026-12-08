@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
 from numbers import Integral
 
 import numpy as np
@@ -26,6 +27,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from chart_text import FONT_SIZE, fitted_label_layout, label_series, rich_text
 from chart_layout import cell_anchor, cell_size_points
 from excel_chart_shapes import ChartShapes
+from vna_units import vna_unit
 
 DATA_COLUMNS = (
     ("date", "Дата"), ("vna", "ВНА, %"), ("t", "tнк, °C"),
@@ -49,6 +51,7 @@ class CompressorPlot:
     p_lower: float
     p_upper: float
     data_first: int = 6
+    vna_unit: str = "%"
 
     @property
     def pair_rank(self):
@@ -113,8 +116,11 @@ def prepare_compressor_plots(values, periods, top10_results, pair_ranks=None):
         top = by_period.get(number)
         if top is None:
             continue
-        lower, upper = (float(bound.replace(",", "."))
-                        for bound in str(top["vna_interval"]).split("-", 1))
+        interval = str(top["vna_interval"]).removesuffix("°").strip()
+        match = re.fullmatch(r"([+-]?\d+(?:[.,]\d+)?)-([+-]?\d+(?:[.,]\d+)?)", interval)
+        if match is None:
+            raise ValueError(f"Некорректный интервал ВНА «{interval}».")
+        lower, upper = (float(bound.replace(",", ".")) for bound in match.groups())
         t_lower, t_upper = sorted((float(top["t_1"]), float(top["t_2"])))
         p_lower, p_upper = sorted((float(top["p_1"]), float(top["p_2"])))
         vna = pd.to_numeric(values["vna"], errors="coerce")
@@ -145,7 +151,7 @@ def prepare_compressor_plots(values, periods, top10_results, pair_ranks=None):
             continue
         plots.append(CompressorPlot(
             number, selected[[key for key, _ in DATA_COLUMNS if key in selected]].reset_index(drop=True),
-            top, lower, upper, t_lower, t_upper, p_lower, p_upper,
+            top, lower, upper, t_lower, t_upper, p_lower, p_upper, vna_unit=vna_unit(values),
         ))
     return plots
 
@@ -172,7 +178,7 @@ def compressor_pair_point_counts(values, periods, top10_results):
 def _criteria(plot, *, multiline=False):
     eta_lower, eta_upper = sorted((float(plot.top["eta_1"]), float(plot.top["eta_2"])))
     parts = [
-        f"{plot.vna_lower:.1f} ≤ ВНА < {plot.vna_upper:.1f} %",
+        f"{plot.vna_lower:.1f} ≤ ВНА < {plot.vna_upper:.1f} {plot.vna_unit}",
         f"{plot.t_lower:.3f} ≤ tнк ≤ {plot.t_upper:.3f} °C",
         f"{plot.p_lower:.3f} ≤ Pнк ≤ {plot.p_upper:.3f} мбар",
         f"{eta_lower:.3f} ≤ ηoi ≤ {eta_upper:.3f} %",
@@ -187,7 +193,7 @@ def _chart_number(value):
 def _chart_criteria(plot):
     number = _chart_number
     return (
-        f"{number(plot.vna_lower)} % ≤ ВНА ≤ {number(plot.vna_upper)} % = const.\n"
+        f"{number(plot.vna_lower)} {plot.vna_unit} ≤ ВНА ≤ {number(plot.vna_upper)} {plot.vna_unit} = const.\n"
         f"{number(plot.t_lower)} °С ≤ tнк ≤ {number(plot.t_upper)} °С\n"
         f"{number(plot.p_lower)} мбар ≤ Pнк ≤ {number(plot.p_upper)} мбар"
     )
@@ -226,7 +232,8 @@ def _write_data_sheets(book, plots):
         sheet.append([cell(_criteria(plot))])
         sheet.append([cell("Сопоставление границ — на точности TOP-10 (3 знака); значения ниже без округления.")])
         sheet.append([])
-        sheet.append([cell(title, header=True) for _, title in DATA_COLUMNS])
+        sheet.append([cell(f"ВНА, {plot.vna_unit}" if key == "vna" else title, header=True)
+                      for key, title in DATA_COLUMNS])
         plot.data_first = offset + 6
         for record in plot.points.to_dict("records"):
             cells = []

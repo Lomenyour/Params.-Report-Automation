@@ -13,7 +13,7 @@ from chart_events import PeriodEvent
 from data_assembly import AssembledData, apply_economic_columns
 from degradation_chart import prepare_degradation_plot
 from degradation_preview import degradation_preview
-from economics import FUEL_HOURS, POWER_HOURS, calculate_economics
+from economics import FUEL_HOURS, POWER_HOURS, LocalEconomicsThresholds, calculate_economics
 from pressure_chart import PressureChartData
 from reporting import build_report_data
 from result_export import DataSheetValues, collect_result_tables
@@ -31,7 +31,7 @@ def fixture(assembled=False, spikes=False):
         'date': pd.date_range('2026-01-01', periods=len(hours), freq='30min'),
         'period': [1] * 6 + [3] * 6,
         'hours': hours,
-        'vna': [63, 63.001, 63.5, 64.001, 99, 101, 98, 98, 98.5, 99.8, 100, 101],
+        'vna': [63, 63.001, 63.5, 64.001, 99, 106, 98, 98, 98.5, 99.8, 100, 106],
         'power_n': [100.] * 4 + [5.] + [100.] * 7,
         'power': 120 - hours ** 2,
         'fuel_specific': 280 + hours ** 2,
@@ -69,10 +69,54 @@ def fixture(assembled=False, spikes=False):
     chart = PressureChartData(data, periods, None, degradation_values=vna, degradation_deltas=delta,
                               vna_top10=[top], rh_values=data, period_events=(PeriodEvent(1, 'Замена СФ'),))
     return CalculationSnapshot(export, sections, chart, context, (), 'test', station_tariffs=tariffs,
-                               vna_regression_summary=summary, regression_date_column='A')
+                               vna_regression_summary=summary, regression_date_column='A',
+                               automatic_economics_thresholds=econ['automatic_thresholds'])
 
 
 class VNARegressionModesTest(unittest.TestCase):
+    def test_manual_local_thresholds_refresh_both_exports_and_survive_other_updates(self):
+        for assembled in (False, True):
+            with self.subTest(assembled=assembled):
+                snapshot = fixture(assembled=assembled)
+                original_values = snapshot.data.values.copy()
+                override = {1: LocalEconomicsThresholds(119., 63.25)}
+                updated = snapshot.with_local_economics_thresholds(override)
+                result = dict(updated.sections)['Экономика'].iloc[0]
+                self.assertEqual(result[POWER_HOURS], .5)
+                self.assertAlmostEqual(result['Недовыработка, МВт·ч'], .5)
+                self.assertAlmostEqual(result['Перерасход, нм³'], 59.5)
+                self.assertIs(updated.pressure_chart, snapshot.pressure_chart)
+                self.assertIs(updated.vna_regression_summary, snapshot.vna_regression_summary)
+                self.assertEqual(updated.local_economics_thresholds, override)
+                self.assertEqual(updated.automatic_economics_thresholds, snapshot.automatic_economics_thresholds)
+                self.assertIn('ВНА ≥ 63,25 %', updated.report_data['economics']['thresholds_description'])
+                rows = updated.data.values
+                n, b = (rows.loc[:, ['C', 'E']].sum() if assembled else
+                        rows.iloc[1:, [2, 4]].apply(pd.to_numeric).sum())
+                table = dict(updated.sections)['Экономика']
+                total = table.loc[table['Период'].eq('ИТОГО')].iloc[0]
+                self.assertAlmostEqual(n, total['Недовыработка, МВт·ч'])
+                self.assertAlmostEqual(b, total['Перерасход, нм³'])
+                pd.testing.assert_frame_equal(snapshot.data.values, original_values)
+                other = updated.with_tariffs(StationTariffs(4., 100., 20.)).with_vna_regressions({
+                    1: VNARegressionChoice('range', 63., 64.)})
+                self.assertEqual(other.local_economics_thresholds, override)
+                self.assertEqual(dict(other.sections)['Экономика'].iloc[0]['Порог ВНА, %'], 63.25)
+                restored = updated.with_local_economics_thresholds({})
+                pd.testing.assert_frame_equal(restored.data.values, original_values)
+                pd.testing.assert_frame_equal(dict(restored.sections)['Экономика'], dict(snapshot.sections)['Экономика'])
+
+    def test_105_percent_endpoint_in_regression_preview_and_manual_window(self):
+        snapshot = fixture()
+        chart = snapshot.pressure_chart
+        values = chart.rh_values.assign(vna=[103, 104.5, 105, 105, 105.01, 106, 98, 98, 98.5, 99.8, 100, 106])
+        deltas = build_boundary_delta_table(values, chart.periods, values)
+        plot = prepare_degradation_plot(values, chart.periods, deltas)
+        self.assertEqual(plot.points.loc[plot.points.period.eq(1), 'vna'].tolist(), [104.5, 105, 105])
+        self.assertIn('ВНА ≤ 105 %', plot.periods[0]['vna_rule'])
+        window = resolve_vna_regression_windows(values, chart.periods, {1: VNARegressionChoice('range', 104., 105.)})
+        self.assertEqual(values.loc[window[1].select(values.vna), 'vna'].tolist(), [104.5, 105, 105])
+
     def test_tariff_recalculation_preserves_filtered_quantities_and_updates_exports(self):
         for assembled in (False, True):
             with self.subTest(assembled=assembled):
@@ -152,7 +196,7 @@ class VNARegressionModesTest(unittest.TestCase):
         self.assertEqual(values.loc[window.select(values.vna), 'vna'].tolist(), [63.001, 63.5, 64.001])
         zero = values.assign(vna=0.5)
         self.assertEqual(resolve_vna_regression_windows(zero, periods, {1: VNARegressionChoice('max')})[1].lower, 0.)
-        missing = values.assign(vna=101.)
+        missing = values.assign(vna=106.)
         self.assertIsNone(resolve_vna_regression_windows(missing, periods, {1: VNARegressionChoice('max')})[1])
         with self.assertRaises(ValueError):
             resolve_vna_regression_windows(values, periods, {2: VNARegressionChoice('max')})
@@ -191,7 +235,7 @@ class VNARegressionModesTest(unittest.TestCase):
         self.assertEqual(updated.vna_regression_summary['Точек Nприв'].tolist(), [0, 1])
         self.assertTrue(updated.pressure_chart.degradation_deltas['ΔNприв'].isna().all())
         self.assertTrue(dict(updated.sections)['Экономика']['Недовыработка, МВт·ч'].isna().all())
-        for lower, upper in ((-1, 20), (10, 101), (60, 50), ('NaN', 100), ('', 100)):
+        for lower, upper in ((-1, 20), (10, 105.01), (60, 50), ('NaN', 100), ('', 100)):
             with self.subTest(lower=lower, upper=upper), self.assertRaises(ValueError):
                 VNARegressionChoice('range', lower, upper)
 

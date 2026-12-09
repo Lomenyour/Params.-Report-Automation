@@ -26,7 +26,7 @@ from chart_text import FONT_SIZE, rich_text, label_series
 
 from RH_raschet import _dominant_vna_interval
 from degradation_filters import FILTER_METRICS, quality_values
-from vna_units import vna_chart_bounds, vna_unit
+from vna_units import VNA_PERCENT_MAX, vna_chart_bounds, vna_interval_mask, vna_unit
 
 
 DATA_SHEET_NAME = "Данные деградации ГТУ"
@@ -69,6 +69,7 @@ def prepare_degradation_plot(
     selected_parts = []
     descriptions = []
     originals = []
+    unit = vna_unit(values)
 
     for row in periods.itertuples(index=False):
         number = int(row.period)
@@ -94,7 +95,7 @@ def prepare_degradation_plot(
             if interval is None:
                 continue
             lower, upper, _ = interval
-            selected = period_data.loc[(vna >= lower) & (vna < upper)].copy()
+            selected = period_data.loc[vna_interval_mask(vna, lower, upper, unit)].copy()
         selected["date"] = pd.to_datetime(selected["date"], errors="coerce")
         selected = selected.loc[selected["date"].notna()]
         if selected.empty:
@@ -121,13 +122,16 @@ def prepare_degradation_plot(
             match = delta_table.loc[delta_table["Период"] == number]
             if not match.empty:
                 delta = match.iloc[0]
+        rule = window.label if window is not None else None
+        if rule is None and unit == "%" and upper == VNA_PERCENT_MAX:
+            rule = f"{lower:g} % ≤ ВНА ≤ {upper:g} %"
         descriptions.append({
             "period": number,
             "date_start": pd.Timestamp(row.date_start),
             "date_end": pd.Timestamp(row.date_end),
             "vna_start": float(lower),
             "vna_end": float(upper),
-            "vna_rule": window.label if window is not None else None,
+            "vna_rule": rule,
             "count": len(selected),
             "points_start": selected["date"].min(),
             "points_end": selected["date"].max(),
@@ -142,7 +146,7 @@ def prepare_degradation_plot(
     points = pd.concat(selected_parts, ignore_index=True)
     points = points.sort_values("date", kind="stable").reset_index(drop=True)
     original = pd.concat(originals, ignore_index=True).sort_values("date", kind="stable") if originals else None
-    return DegradationPlot(points, descriptions, original, vna_unit(values))
+    return DegradationPlot(points, descriptions, original, unit)
 
 
 def _finite(value):

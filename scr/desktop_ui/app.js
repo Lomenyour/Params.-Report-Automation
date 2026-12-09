@@ -6,6 +6,10 @@
   const layer = byId('dialog-layer');
   const keys = ['pressure', 'vna', 'boundary', 'top10', 'delta', 'rh', 'economics'];
   const titles = {pressure:'Перепады давления', vna:'ВНА', boundary:'Параметры на границах периодов', top10:'ТОП-10 ВНА', delta:'Деградация', rh:'Расходная характеристика', economics:'Экономика'};
+  const economicsActions = [
+    ['editEconomicsThresholds', 'Изменить местные пороги', 'canEditEconomicsThresholds'],
+    ['editTariffs', 'Изменить тарифы', 'canEditTariffs'],
+  ];
   const icons = {
     activity:'<path d="M2 12h4l3-8 6 16 3-8h4"/>',
     'file-sheet':'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M12 13v8"/>',
@@ -50,6 +54,13 @@
   function paintRegressionAction() {
     const button = panel.querySelector('[data-action="vnaRegressions"]');
     if (button) button.disabled = !model?.vnaRegressionAvailable || model.running || model.exporting;
+  }
+
+  function paintEconomicsActions() {
+    for (const [action, , enabled] of economicsActions) {
+      const button = panel.querySelector(`[data-action="${action}"]`);
+      if (button) button.disabled = !model?.[enabled];
+    }
   }
 
   function initializePressureProbe(stage, readoutHost, probe) {
@@ -444,10 +455,15 @@
       viewport._resizeFigure = resize;
     } else if (data.type === 'table') {
       if (selected === 'economics') {
-        const edit = element('button', 'gtu-action', 'Изменить тарифы');
-        edit.type = 'button'; edit.dataset.action = 'editTariffs';
-        edit.disabled = !model?.canEditTariffs;
-        heading.append(edit);
+        const actions = element('div', 'gtu-row');
+        for (const [action, label] of economicsActions) {
+          const button = element('button', 'gtu-action', label);
+          button.type = 'button';
+          button.dataset.action = action;
+          actions.append(button);
+        }
+        heading.append(actions);
+        paintEconomicsActions();
       }
       title.append(element('p', '', `${data.rows.length} строк`));
       viewport.append(makeTable(data));
@@ -510,12 +526,12 @@
     else if (!views[selected]) emptyState();
     paintPeriodEvents();
     paintRegressionAction();
-    const editTariffs = panel.querySelector('[data-action="editTariffs"]');
-    if (editTariffs) editTariffs.disabled = !model.canEditTariffs;
+    paintEconomicsActions();
     GtuChoiceField.sync(root);
   }
   function closeDialogLocally() {
-    const opener = {periodEvents:'periodEvents', vnaRegressions:'vnaRegressions', tariffs:'editTariffs'}[dialogPayload?.kind];
+    const opener = {periodEvents:'periodEvents', vnaRegressions:'vnaRegressions', tariffs:'editTariffs',
+                    economicsThresholds:'editEconomicsThresholds'}[dialogPayload?.kind];
     GtuChoiceField.close();
     layer.hidden = true; layer.replaceChildren(); layer.classList.remove('periods');
     root.querySelector('.gtu-settings').inert = false;
@@ -618,6 +634,33 @@
     });
   }
 
+  function economicsThresholdFields(body, periods, unit) {
+    const localized = value => String(value ?? '').replace('.', ',');
+    body.append(element('p', 'gtu-caption', 'Пустое поле использует автоматический порог для суммирования потерь.'));
+    return periods.map(({number, dates, automatic, manual}) => {
+      const section = element('section', 'gtu-economics-threshold-period');
+      section.append(element('h4', '', `Период ${number}`), element('small', 'gtu-caption', dates));
+      const fields = element('div', 'gtu-economics-threshold-fields');
+      const inputs = {};
+      for (const [key, title] of [['power', 'Nприв, МВт'], ['vna', `ВНА, ${unit}`]]) {
+        const label = element('label', '', title);
+        const input = element('input', 'gtu-field');
+        input.inputMode = 'decimal';
+        input.value = localized(manual[key]);
+        input.placeholder = 'Авто';
+        input.setAttribute('aria-label', `Порог ${title}, период ${number}`);
+        input.dataset.threshold = key;
+        label.append(input, element('small', 'gtu-caption',
+          automatic[key] === null ? 'Автопорог недоступен' : `Авто · ${localized(automatic[key])}`));
+        inputs[key] = input;
+        fields.append(label);
+      }
+      section.append(fields);
+      body.append(section);
+      return () => ({period:number, power:inputs.power.value, vna:inputs.vna.value});
+    });
+  }
+
   function showDialog(payload) {
     GtuChoiceField.close();
     if (!payload) { closeDialogLocally(); return; }
@@ -626,6 +669,7 @@
     const periodEvents = payload.kind === 'periodEvents';
     const vnaRegressions = payload.kind === 'vnaRegressions';
     const tariffs = payload.kind === 'tariffs';
+    const economicsThresholds = payload.kind === 'economicsThresholds';
     const floating = periods || vnaRegressions;
     layer.classList.toggle('periods', floating);
     root.querySelector('.gtu-settings').inert = !periods;
@@ -655,7 +699,7 @@
     const description = element(gasPassport ? 'li' : 'p');
     description.textContent = periods ? 'Проверьте автоматическую разбивку. Одна строка — один период: дата начала; дата конца. График остаётся доступен.' : payload.kind === 'events' ? 'Каждая строка: дата; подпись события. Например: 01.05.2026; Замена ВЛО. Можно указать время.' : payload.kind === 'gasPassport' ? 'Значения относятся к указанным ТЭЦ и ГТ. Допустимы точка и запятая. Состав — молярные доли 0..1; пустые компоненты не сохраняются.' : 'Проверьте каналы, колонки листа «Данные» и коэффициенты перевода единиц. Колонку можно ввести вручную по букве.';
     const introduction = gasPassport ? element('ul', 'gtu-passport-notes gtu-caption') : body;
-    if (!periodEvents && !vnaRegressions && !tariffs) introduction.append(description);
+    if (!periodEvents && !vnaRegressions && !tariffs && !economicsThresholds) introduction.append(description);
     if (gasPassport) body.append(introduction);
     if (payload.note) introduction.append(element(gasPassport ? 'li' : 'p','gtu-caption',payload.note));
     if (payload.kind === 'corrections') {
@@ -664,6 +708,7 @@
     let editor = null;
     let addPeriodEvent = null;
     let regressionValues = [];
+    let economicsThresholdValues = [];
     let gasFallback = null;
     const tariffInputs = [];
     const mappingInputs = [];
@@ -682,6 +727,8 @@
       addPeriodEvent = periodEventForm(payload, body);
     } else if (vnaRegressions) {
       regressionValues = regressionFields(body, payload.periods, payload.vna_unit || '%');
+    } else if (economicsThresholds) {
+      economicsThresholdValues = economicsThresholdFields(body, payload.periods, payload.vna_unit);
     } else if (tariffs) {
       const fields = element('div', 'gtu-tariffs');
       for (const [key, title, unit] of [
@@ -1017,9 +1064,10 @@
     }
     const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : periodEvents || payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
     cancel.onclick = () => send('dialog', {action: periods ? 'auto' : 'cancel'});
-    const accept = element('button', 'gtu-action gtu-primary', tariffs ? 'Пересчитать' : vnaRegressions ? 'Пересчитать регрессии' : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
+    const accept = element('button', 'gtu-action gtu-primary', tariffs || economicsThresholds ? 'Пересчитать' : vnaRegressions ? 'Пересчитать регрессии' : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
     accept.onclick = () => { if (mappingInputs.some(({factor}) => !factor.reportValidity())) return;
       if (vnaRegressions) { send('dialog', {action:'accept', choices:regressionValues.map(get => get())}); return; }
+      if (economicsThresholds) { send('dialog', {action:'accept', periods:economicsThresholdValues.map(get => get())}); return; }
       if(payload.kind==='gasPassport') {
         if(gasFallback?.mode.checked) {
           send('dialog',{action:'accept',withoutPassport:true,
@@ -1040,7 +1088,7 @@
     requestAnimationFrame(() => (editor || dialog.querySelector('input') || (payload.kind==='bookCorrections'?cancel:accept)).focus());
     dialog.onkeydown = event => {
       if (event.key === 'Escape') { event.preventDefault(); cancel.click(); }
-      if (tariffs && !event.ctrlKey && event.key === 'Enter' && event.target.matches('input')) { event.preventDefault(); accept.click(); }
+      if ((tariffs || economicsThresholds) && !event.ctrlKey && event.key === 'Enter' && event.target.matches('input')) { event.preventDefault(); accept.click(); }
       if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); if (periodEvents) addPeriodEvent(); else accept.click(); }
       if (!floating && event.key === 'Tab') {
         const controls = [...dialog.querySelectorAll('input, textarea, select, button')]

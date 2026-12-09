@@ -106,7 +106,7 @@ def _is_missing(value: Any) -> bool:
     return bool(result) if isinstance(result, (bool, np.bool_)) else False
 
 
-def _number(value: Any, decimals: int = 3) -> str:
+def _number(value: Any, decimals: int | None = 3) -> str:
     """Форматирует число для Word с запятой и без лишних нулей."""
 
     if _is_missing(value):
@@ -117,7 +117,8 @@ def _number(value: Any, decimals: int = 3) -> str:
         return str(value)
     if not math.isfinite(number):
         return "—"
-    text = f"{number:.{decimals}f}".rstrip("0").rstrip(".")
+    text = (str(number).removesuffix(".0") if decimals is None else
+            f"{number:.{decimals}f}".rstrip("0").rstrip("."))
     return text.replace(".", ",")
 
 
@@ -388,9 +389,9 @@ def _economics_context(economics_result, nominal_power=None):
         power_threshold = economics_result.get("power_threshold")
     economic_periods = [{
         'number': int(row['Период']),
-        'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), 1),
-        'vna_threshold': _number(row.get(f'Порог ВНА, {unit}'), 1),
-        'vna_threshold_percent': _number(row.get('Порог ВНА, %'), 1),
+        'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), None),
+        'vna_threshold': _number(row.get(f'Порог ВНА, {unit}'), None),
+        'vna_threshold_percent': _number(row.get('Порог ВНА, %'), None),
         'underproduction_hours': _number(row.get('Учтено для недовыработки, ч'), 1),
         'fuel_hours': _number(row.get('Учтено для перерасхода, ч'), 1),
         'status': row.get('Статус расчёта', ''),
@@ -409,9 +410,9 @@ def _economics_context(economics_result, nominal_power=None):
             'underproduction': _number(annual_hours.get('underproduction'), 1),
             'fuel': _number(annual_hours.get('fuel'), 1),
         },
-        "power_threshold_mw": _number(power_threshold, 1),
-        "vna_threshold": _number(vna_threshold, 1),
-        "vna_threshold_percent": _number(vna_threshold if unit == "%" else None, 1),
+        "power_threshold_mw": _number(power_threshold, None),
+        "vna_threshold": _number(vna_threshold, None),
+        "vna_threshold_percent": _number(vna_threshold if unit == "%" else None, None),
         "vna_nominal_threshold_percent": _number(NOMINAL_VNA_PERCENT, 0),
         "total": {
             "underproduction_mwh": _number(_get(total_row, "Недовыработка, МВт·ч"), 3),

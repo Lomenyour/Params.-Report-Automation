@@ -371,6 +371,12 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog[data-kind="tariffs"] { width:min(410px,100%); }
 #desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariffs { padding:5px; }
 #desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariff { grid-template-columns:minmax(0,1fr) minmax(84px,39%); }
+#desktop .gtu-dialog[data-kind="economicsThresholds"] { width:min(510px,100%); }
+#desktop .gtu-economics-threshold-period { padding:10px 0; border-top:1px solid var(--gtu-line); }
+#desktop .gtu-economics-threshold-period h4 { margin:0 0 4px; }
+#desktop .gtu-economics-threshold-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:8px; }
+#desktop .gtu-economics-threshold-fields label { display:grid; gap:4px; min-width:0; font-size:13px; }
+#desktop .gtu-economics-threshold-fields input { width:100%; box-sizing:border-box; }
 #desktop .gtu-dialog[data-kind="periodEvents"] .gtu-dialog-body { padding:5px; }
 #desktop .gtu-period-event-form, #desktop .gtu-period-event-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
 #desktop .gtu-period-event-form { gap:12px; }

@@ -35,9 +35,11 @@ from compressor_degradation_chart import (
 )
 from compressor_preview import render_compressor_preview
 from degradation_preview import degradation_preview
+from economics import LocalEconomicsThresholds
 from pressure_probe import pressure_probe_payload
 from time_axis import DateValidationError
 from vna_regression import VNARegressionChoice
+from vna_units import vna_unit
 from workbook_gas import FIELDS as FALLBACK_GAS_FIELDS, WorkbookGasSettings
 
 
@@ -203,8 +205,6 @@ class PeriodEventsDialog(Dialog):
 
 class VNARegressionDialog(Dialog):
     def __init__(self, controller):
-        from vna_units import vna_unit
-
         snapshot = controller.last_result
         self.unit = vna_unit(snapshot.pressure_chart.rh_values)
         summaries = snapshot.vna_regression_summary.set_index("Период").to_dict("index")
@@ -273,6 +273,55 @@ class TariffsDialog(Dialog):
             controller._set_tariff_fields(tariffs)
             return
         controller._start_snapshot_update(lambda: self.snapshot.with_tariffs(tariffs), "Пересчёт экономики")
+
+
+class EconomicsThresholdsDialog(Dialog):
+    def __init__(self, controller):
+        self.snapshot = snapshot = controller.last_result
+        chart = snapshot.pressure_chart
+        self.unit = vna_unit(chart.rh_values)
+        self.numbers = set(snapshot.automatic_economics_thresholds)
+        periods = []
+        for row in chart.periods.itertuples(index=False):
+            number = int(row.period)
+            periods.append({
+                "number": number,
+                "dates": f"{row.date_start:%d.%m.%Y} – {row.date_end:%d.%m.%Y}",
+                "automatic": asdict(snapshot.automatic_economics_thresholds[number]),
+                "manual": asdict(snapshot.local_economics_thresholds.get(number, LocalEconomicsThresholds())),
+            })
+        super().__init__(controller, {"kind": "economicsThresholds", "title": "Изменить местные пороги",
+                                      "periods": periods, "vna_unit": self.unit})
+
+    def accept(self, payload):
+        controller = self.controller
+        if self.snapshot is not controller.last_result or not controller._can_edit_economics_thresholds():
+            self.destroy()
+            return
+        thresholds = {}
+        try:
+            for row in payload["periods"]:
+                number = row["period"]
+                if type(number) is not int or number not in self.numbers or number in thresholds:
+                    raise ValueError("Проверьте список периодов.")
+                try:
+                    thresholds[number] = LocalEconomicsThresholds.from_values(row["power"], row["vna"], self.unit)
+                except ValueError as error:
+                    raise ValueError(f"Период {number}. {error}") from error
+            if set(thresholds) != self.numbers:
+                raise ValueError("Проверьте список периодов.")
+        except (KeyError, TypeError):
+            controller.messages.showerror("Местные пороги", "Проверьте поля для каждого периода.")
+            return
+        except ValueError as error:
+            controller.messages.showerror("Местные пороги", str(error))
+            return
+        self.destroy()
+        overrides = {number: values for number, values in thresholds.items()
+                     if values.power is not None or values.vna is not None}
+        if overrides != self.snapshot.local_economics_thresholds:
+            controller._start_snapshot_update(
+                lambda: self.snapshot.with_local_economics_thresholds(overrides), "Пересчёт экономики по местным порогам")
 
 
 class MappingDialog(Dialog):
@@ -561,6 +610,7 @@ class DesktopController(QObject):
             "pressureEvents": self._pressure_events_state(),
             "vnaRegressionAvailable": self._vna_regression_available(),
             "canEditTariffs": self._can_edit_tariffs(),
+            "canEditEconomicsThresholds": self._can_edit_economics_thresholds(),
         }
 
     def _pressure_events_state(self):
@@ -607,6 +657,16 @@ class DesktopController(QObject):
         if not self._can_edit_tariffs():
             return
         self.dialog = TariffsDialog(self)
+        self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
+
+    def _can_edit_economics_thresholds(self):
+        return (self._can_edit_tariffs() and bool(self.last_result.automatic_economics_thresholds) and
+                self.last_result.regression_date_column is not None)
+
+    def open_economics_thresholds(self):
+        if not self._can_edit_economics_thresholds():
+            return
+        self.dialog = EconomicsThresholdsDialog(self)
         self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
 
     def _start_vna_regressions(self, choices):
@@ -666,8 +726,12 @@ class DesktopController(QObject):
             self._finish_tariff_update(updated)
             return
         self.last_result = updated
-        self._show_table("delta", updated.pressure_chart.degradation_deltas)
         self._show_table("economics", dict(updated.sections)["Экономика"])
+        if updated.local_economics_thresholds != result["snapshot"].local_economics_thresholds:
+            self.status_label.configure(text="Экономика пересчитана")
+            self._append_log("Экономика пересчитана по местным порогам.\n")
+            return
+        self._show_table("delta", updated.pressure_chart.degradation_deltas)
         if updated.pressure_chart.rh_results is not result["snapshot"].pressure_chart.rh_results:
             chart = updated.pressure_chart
             figure = (workflow.plot_selected_windows(chart.rh_values, chart.rh_results, show=False)
@@ -1048,6 +1112,9 @@ class DesktopController(QObject):
             return
         if name == "editTariffs":
             self.open_tariffs()
+            return
+        if name == "editEconomicsThresholds":
+            self.open_economics_thresholds()
             return
         actions = {"file": self.choose_file, "raw": self.choose_raw_file,
                    "bookMapping": self.review_book_mapping,

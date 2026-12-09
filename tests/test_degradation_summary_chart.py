@@ -128,7 +128,7 @@ class DegradationSummaryChartTest(unittest.TestCase):
         self.assertEqual(degradation_chart.y_axis.scaling.min, 0)
         self.assertGreater(degradation_chart.y_axis.scaling.max, 570)
         self.assertEqual(degradation_chart._charts[1].y_axis.scaling.min, 65)
-        self.assertEqual(degradation_chart._charts[1].y_axis.scaling.max, 100)
+        self.assertEqual(degradation_chart._charts[1].y_axis.scaling.max, 105)
         self.assertEqual(
             from_excel(degradation_chart.x_axis.scaling.min).date(),
             pd.Timestamp("2025-11-01").date(),
@@ -202,7 +202,7 @@ class DegradationSummaryChartTest(unittest.TestCase):
         saved = load_workbook(output)
         chart = saved["Графики"]._charts[0]
         self.assertEqual(chart._charts[1].y_axis.scaling.min, 0)
-        self.assertEqual(chart._charts[1].y_axis.scaling.max, 100)
+        self.assertEqual(chart._charts[1].y_axis.scaling.max, 105)
         self.assertLess(chart.y_axis.scaling.max, 600)
         self.assertEqual(saved[DATA_SHEET_NAME]["E15"].value, 1.2)
         self.assertIsNone(saved[DATA_SHEET_NAME]["C16"].value)

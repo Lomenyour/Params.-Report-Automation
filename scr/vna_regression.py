@@ -8,7 +8,7 @@ import math
 import pandas as pd
 
 from periods import LOW_POWER
-from vna_units import valid_vna, vna_unit
+from vna_units import VNA_PERCENT_MAX, valid_vna, vna_unit
 
 
 MODE_LABELS = {"auto": "Как сейчас", "max": "От максимума", "range": "Вручную", "above": "Вручную"}
@@ -22,8 +22,8 @@ def _limit(value, unit):
         raise ValueError(f"Укажите числовую границу ВНА ({unit}).") from error
     if not math.isfinite(result):
         raise ValueError(f"Граница ВНА должна быть конечным числом ({unit}).")
-    if unit == "%" and not 0 <= result <= 100:
-        raise ValueError("Граница ВНА должна быть в диапазоне от 0 до 100 %.")
+    if unit == "%" and not 0 <= result <= VNA_PERCENT_MAX:
+        raise ValueError(f"Граница ВНА должна быть в диапазоне от 0 до {VNA_PERCENT_MAX} %.")
     return result
 
 
@@ -40,7 +40,7 @@ class VNARegressionChoice:
         if self.mode in ("range", "above"):
             lower = _limit(self.lower, self.unit)
             upper = _limit(self.upper, self.unit) if self.mode == "range" else (
-                100. if self.unit == "%" else None
+                float(VNA_PERCENT_MAX) if self.unit == "%" else None
             )
             if upper is not None and lower >= upper:
                 raise ValueError("Нижняя граница ВНА должна быть меньше верхней.")
@@ -97,7 +97,7 @@ def resolve_vna_regression_windows(data, periods, choices):
                 lower = max(Decimal(0), lower)
             windows[number] = VNARegressionWindow(float(lower), float(maximum), unit=unit)
         elif choice.mode == "above":
-            upper = 100. if unit == "%" else max(choice.lower, angle_maxima.get(number, choice.lower))
+            upper = float(VNA_PERCENT_MAX) if unit == "%" else max(choice.lower, angle_maxima.get(number, choice.lower))
             windows[number] = VNARegressionWindow(choice.lower, upper, strict_lower=True, unit=unit)
         elif choice.mode == "range":
             windows[number] = VNARegressionWindow(choice.lower, choice.upper, unit=unit)

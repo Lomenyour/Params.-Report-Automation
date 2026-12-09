@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scr'))
-from economics import calculate_economics, POWER_HOURS, FUEL_HOURS
+from economics import LocalEconomicsThresholds, calculate_economics, POWER_HOURS, FUEL_HOURS
 from degradation_filters import DegradationFilter
 from data_assembly import AssembledData, apply_economic_columns
 
@@ -169,12 +169,40 @@ class PeriodEconomicsTest(unittest.TestCase):
         d=fixture();d['ambient_temperature']=np.nan
         self.assertEqual(calculate(d)['periods'][0][POWER_HOURS],2.)
 
-    def test_vna_hundred_is_in_the_last_distribution_interval(self):
-        d=fixture();d['vna']=100.
-        p=calculate(d)['periods'][0]
-        self.assertEqual(p['Порог ВНА, %'],99.)
-        self.assertEqual(p['точек регрессии N'],4)
-        self.assertAlmostEqual(p['Недовыработка, МВт·ч'],1.5)
+    def test_vna_105_is_in_the_last_interval_and_higher_readings_are_excluded(self):
+        data = fixture(5).assign(vna=[100, 104.2, 105, 105, 105.01])
+        result = calculate(data)
+        period = result['periods'][0]
+        self.assertEqual(period['Порог ВНА, %'], 100.)
+        self.assertEqual(period['точек регрессии N'], 3)
+        self.assertEqual(period['quality']['invalid_vna'], 1)
+        self.assertEqual(result['row_losses'].power_eligible.tolist(), [True, True, True, True, False])
+        last = result['distribution'].iloc[-1]
+        self.assertEqual((last['ВНА от, %'], last['ВНА до, %'], last['Записей']), (104, 105, 3))
+        self.assertAlmostEqual(period['Недовыработка, МВт·ч'], 1.5)
+
+    def test_local_overrides_are_inclusive_and_keep_the_automatic_values_and_fit(self):
+        data = fixture(5).assign(vna=[100, 104.2, 105, 105, 105.01])
+        other = fixture().assign(period=2, date=lambda rows: rows.date + pd.Timedelta(days=2))
+        both = pd.concat([data, other], ignore_index=True)
+        baseline = calculate(both)
+        manual = LocalEconomicsThresholds.from_values('98,5', '105', '%')
+        updated = calculate(both, local_thresholds={1:manual})
+        first, second = updated['periods']
+        self.assertEqual(updated['automatic_thresholds'], baseline['automatic_thresholds'])
+        self.assertEqual(updated['automatic_thresholds'][1], LocalEconomicsThresholds(90., 100.))
+        self.assertEqual((first['Порог Nприв, МВт'], first['Порог ВНА, %']), (98.5, 105.))
+        self.assertEqual(first['точек регрессии N'], baseline['periods'][0]['точек регрессии N'])
+        self.assertEqual(first[POWER_HOURS], 1.)
+        self.assertAlmostEqual(first['Недовыработка, МВт·ч'], 1.25)
+        self.assertAlmostEqual(first['Перерасход, нм³'], 246.75)
+        self.assertEqual(second, baseline['periods'][1])
+        with self.assertRaisesRegex(ValueError, 'вне текущего'):
+            calculate(both, local_thresholds={3:manual})
+        with self.assertRaisesRegex(ValueError, '105'):
+            calculate(both, local_thresholds={1:LocalEconomicsThresholds(vna=105.01)})
+        self.assertEqual(LocalEconomicsThresholds.from_values('', '-4,2', '°'),
+                         LocalEconomicsThresholds(vna=-4.2))
 
     def test_word_local_thresholds_hours_and_missing_excel_cells(self):
         from reporting import build_report_data

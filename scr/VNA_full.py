@@ -20,7 +20,8 @@ from periods import (
     print_period_overrides_template,
 )
 from data_loader import load_source_data, prepare_rh_data, prepare_vna_data
-from vna_units import valid_vna, vna_bin_counts, vna_interval_text, vna_tenth_cells, vna_unit, vna_window_starts
+from vna_units import (VNA_PERCENT_MAX, valid_vna, vna_bin_counts, vna_interval_text,
+                       vna_tenth_cells, vna_unit, vna_window_starts)
 
 
 # Windows-консоль по умолчанию работает в cp1251 и падает на символах
@@ -283,7 +284,7 @@ def _find_flexible_vna_intervals(df):
     """
 
     unit = vna_unit(df)
-    interval_df = df.loc[valid_vna(df["vna"], unit, include_100=False)].sort_values("date").reset_index(drop=True)
+    interval_df = df.loc[valid_vna(df["vna"], unit, percent_max=100, include_upper=False)].sort_values("date").reset_index(drop=True)
 
     dates = interval_df["date"].to_numpy(dtype="datetime64[ns]")
     date_ns = dates.astype("int64")
@@ -480,14 +481,14 @@ def analyze_period(df, period_number, show_plot=True):
     plt.ylabel("Количество измерений")
     plt.title("Распределение времени работы ГТУ по положению VNA")
     if unit == "%":
-        plt.xticks(np.arange(0, 101, 5))
+        plt.xticks(np.arange(0, VNA_PERCENT_MAX + 1, 5))
     plt.grid(axis="y", alpha=0.3)
     apply_figure_font(figure)
     plt.tight_layout()
     if show_plot:
         plt.show()
 
-    candidates = _find_flexible_vna_intervals(df)
+    candidates = _find_flexible_vna_intervals(df.loc[valid_vna(df["vna"], unit, percent_max=100)])
     result_df = pd.DataFrame(candidates)
     result_df.attrs["vna_unit"] = unit
 

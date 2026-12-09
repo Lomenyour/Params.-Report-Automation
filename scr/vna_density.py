@@ -85,7 +85,7 @@ def density_period_top10(values, period_number, date_start, date_end):
     vna = pd.to_numeric(frame['vna'], errors='coerce').to_numpy(dtype=float)
     pi = pd.to_numeric(frame['pi_k'], errors='coerce').to_numpy(dtype=float)
     tkk = pd.to_numeric(frame['tkk'], errors='coerce').to_numpy(dtype=float)
-    in_vna = valid_vna(vna, unit, include_100=False)
+    in_vna = valid_vna(vna, unit, percent_max=100, include_upper=False)
     valid = inside & in_vna & np.isfinite(raw).all(axis=1) & np.isfinite(pi)
     quality.update(invalid_plot_rows=int((~valid).sum()),
                    vna_outside_search=int((~in_vna).sum()),

@@ -5,7 +5,7 @@ from openpyxl.chart.axis import NumericAxis
 
 from degradation_chart import METRICS, DATA_COLUMNS, _delta_label, _main_scale, prepare_degradation_plot
 from degradation_filters import FUEL_MAX
-from vna_units import valid_vna, vna_chart_bounds, vna_unit
+from vna_units import VNA_PERCENT_MAX, valid_vna, vna_chart_bounds, vna_unit
 
 
 def _milliseconds(date):
@@ -83,6 +83,7 @@ def degradation_preview(snapshot):
         "left": [axis.scaling.min, axis.scaling.max, axis.majorUnit],
         "right": list(vna_chart_bounds(points.vna.to_numpy(dtype=float), unit)),
         "vna_unit": unit,
+        "vna_percent_max": VNA_PERCENT_MAX,
         "time": [_milliseconds(lower), _milliseconds(upper), step * 86_400_000],
         "fuel_max": FUEL_MAX,
     }

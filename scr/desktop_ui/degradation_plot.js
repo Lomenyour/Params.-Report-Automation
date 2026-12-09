@@ -83,7 +83,7 @@ window.GtuDegradation = (() => {
   }
 
   function mount(host, plot, {send, revision, selection, busy}) {
-    const {periods, metrics} = plot;
+    const {periods, metrics, vna_percent_max: vnaPercentMax} = plot;
     const controls = element('div', 'gtu-degradation-controls');
     const periodChoice = element('select', 'gtu-field gtu-degradation-period');
     const metricChoice = element('select', 'gtu-field gtu-degradation-metric');
@@ -165,7 +165,7 @@ window.GtuDegradation = (() => {
         const low = values.reduce((min, value) => Math.min(min, value), Infinity);
         const high = values.reduce((max, value) => Math.max(max, value), -Infinity);
         const padding = Math.max(.01, (high - low) * .05, Math.max(Math.abs(low),Math.abs(high)) * 1e-12);
-        domain.left = domain.right = index === 3 && plot.vna_unit !== '°' ? [Math.max(0, low - padding), Math.min(100, high + padding)] :
+        domain.left = domain.right = index === 3 && plot.vna_unit !== '°' ? [Math.max(0, low - padding), Math.min(vnaPercentMax, high + padding)] :
           [low - padding, high + padding];
         return;
       }
@@ -340,7 +340,7 @@ window.GtuDegradation = (() => {
 
     function validDraft() {
       return draft?.every(Number.isFinite) && (column()===3 ?
-        draft[0]<draft[1] && (plot.vna_unit==='°' || (draft[0]>=0 && draft[1]<=100)) : draft[0]<=draft[1]);
+        draft[0]<draft[1] && (plot.vna_unit==='°' || (draft[0]>=0 && draft[1]<=vnaPercentMax)) : draft[0]<=draft[1]);
     }
 
     const span = range => range[1] - range[0];
@@ -398,7 +398,7 @@ window.GtuDegradation = (() => {
       draft = current ? [current.lower,current.upper] : (column()===3 && period().vna_bounds[0]!==null ?
         [...period().vna_bounds] : [values.reduce((low,value)=>Math.min(low,value),Infinity),
                                      values.reduce((high,value)=>Math.max(high,value),-Infinity)]);
-      if(column()===3 && draft[0]===draft[1]) draft=plot.vna_unit==='°' ? [draft[0]-.1,draft[1]+.1] : [0,100];
+      if(column()===3 && draft[0]===draft[1]) draft=plot.vna_unit==='°' ? [draft[0]-.1,draft[1]+.1] : [0,vnaPercentMax];
       detail=fullView();
       updateAxes(); refresh(true);
     };

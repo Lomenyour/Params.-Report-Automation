@@ -34,7 +34,7 @@ from data_loader import (
     PRESSURE_KEYS, available_pressure_channels,
 )
 from vna_units import dominant_vna_interval as _dominant_vna_interval
-from vna_units import valid_vna, vna_unit
+from vna_units import valid_vna, vna_interval_mask, vna_unit
 
 
 # Windows-консоль по умолчанию работает в cp1251 и падает
@@ -678,7 +678,7 @@ def boundary_vna_rows(df, start, end, period_number=None):
     mask &= np.isfinite(power) & (power > LOW_POWER)
     working = df.loc[mask].sort_values("date", kind="stable")
     vna = pd.to_numeric(working.get("vna", pd.Series(np.nan, index=working.index)), errors="coerce")
-    valid = valid_vna(vna, vna_unit(df))
+    valid = valid_vna(vna, vna_unit(df), percent_max=100)
     values = vna.loc[valid].sort_values(ascending=False, kind="stable")
     summary = {"working_records": len(working), "valid_records": len(values),
                "invalid_records": len(working) - len(values),
@@ -1006,7 +1006,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
                 continue
             vna_start, vna_end, vna_count = interval
             vna_intervals[period_number] = interval
-            selected = vna_period.loc[(vna >= vna_start) & (vna < vna_end)]
+            selected = vna_period.loc[vna_interval_mask(vna, vna_start, vna_end, unit)]
             filter_label = f"{vna_start:.0f}–{vna_end:.0f} {unit} ({vna_count})"
 
         hours_start = pd.to_numeric(period_df["hours"], errors="coerce").iloc[0]

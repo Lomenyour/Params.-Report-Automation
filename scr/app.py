@@ -1243,6 +1243,7 @@ class CalculationApp(tk.Tk):
                     station_tariffs=StationTariffs(gas_tariff, electricity_tariff, electricity_cost),
                     vna_regression_summary=regression_summary,
                     regression_date_column=book_setup.bindings['date']['column'],
+                    automatic_economics_thresholds=economics_result["automatic_thresholds"],
                 )
 
                 pressure_figure = plot_pressure_drops(

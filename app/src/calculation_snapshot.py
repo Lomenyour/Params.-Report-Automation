@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from numbers import Integral
 from typing import Any, TYPE_CHECKING
@@ -10,9 +10,11 @@ from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
     import pandas as pd
     from data_assembly import AssembledData
+    from economics import LocalEconomicsThresholds
     from pressure_chart import PressureChartData
     from result_export import DataSheetValues
     from station_profiles import StationTariffs
+    from vna_regression import VNARegressionChoice
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,171 @@ class CalculationSnapshot:
     tariffs_station_id: str = ''
     station_tariffs: StationTariffs | None = None
     vna_section_slots: tuple = ()
+    vna_regression_summary: pd.DataFrame | None = None
+    vna_regression_choices: dict[int, VNARegressionChoice] = field(default_factory=dict)
+    regression_date_column: str | None = None
+    automatic_economics_thresholds: dict[int, LocalEconomicsThresholds] = field(default_factory=dict)
+    local_economics_thresholds: dict[int, LocalEconomicsThresholds] = field(default_factory=dict)
+
+    def with_tariffs(self, tariffs: StationTariffs) -> CalculationSnapshot:
+        """Update monetary results with the selection and loss columns already accepted."""
+        import numpy as np
+        from reporting import update_economics_report
+        from vna_regression import resolve_vna_regression_windows
+
+        chart = self.pressure_chart
+        if chart is None or chart.rh_values is None or self.station_tariffs is None:
+            raise ValueError("Сначала выполните расчёт экономики.")
+        if tariffs == self.station_tariffs:
+            return self
+        windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, self.vna_regression_choices)
+        economics = self._calculate_economics(tariffs, chart.degradation_deltas, windows, chart.degradation_filters)
+        table = economics["table"]
+        if np.isinf(table.filter(regex=r", руб$").to_numpy(dtype=float)).any():
+            raise ValueError("Издержки выходят за числовой диапазон. Проверьте тарифы.")
+        return replace(self, station_tariffs=tariffs,
+                       sections=[(key, table if key == "Экономика" else result) for key, result in self.sections],
+                       report_data=update_economics_report(self.report_data, economics))
+
+    def with_local_economics_thresholds(self, thresholds: dict[int, LocalEconomicsThresholds]) -> CalculationSnapshot:
+        """Recalculate loss rows and economic exports for the current periods."""
+        from reporting import update_economics_report
+        from vna_regression import resolve_vna_regression_windows
+
+        chart = self.pressure_chart
+        if chart is None or chart.rh_values is None or self.station_tariffs is None or self.regression_date_column is None:
+            raise ValueError("Сначала выполните расчёт экономики.")
+        thresholds = {number: values for number, values in thresholds.items()
+                      if values.power is not None or values.vna is not None}
+        if thresholds == self.local_economics_thresholds:
+            return self
+        windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, self.vna_regression_choices)
+        economics = self._calculate_economics(self.station_tariffs, chart.degradation_deltas,
+                                              windows, chart.degradation_filters, local_thresholds=thresholds)
+        return replace(self, data=self._data_with_economic_result(economics),
+                       sections=[(key, economics["table"] if key == "Экономика" else result)
+                                 for key, result in self.sections],
+                       report_data=update_economics_report(self.report_data, economics),
+                       automatic_economics_thresholds=economics["automatic_thresholds"],
+                       local_economics_thresholds=thresholds)
+
+    def with_vna_regressions(self, choices: dict[int, VNARegressionChoice]) -> CalculationSnapshot:
+        return self._with_regression_selection(choices, getattr(self.pressure_chart, "degradation_filters", ()))
+
+    def with_degradation_filter(self, period, metric, bounds) -> CalculationSnapshot:
+        from degradation_chart import prepare_degradation_plot
+        from degradation_filters import update_filter
+        from vna_regression import VNARegressionChoice
+        from vna_units import vna_unit
+
+        chart = self.pressure_chart
+        if type(period) is not int or chart is None or period not in set(chart.periods["period"]):
+            raise ValueError("Выберите принятый период расчёта.")
+        if metric == "vna":
+            choices = dict(self.vna_regression_choices)
+            if bounds is None:
+                choices.pop(period, None)
+            else:
+                choices[period] = VNARegressionChoice("range", *bounds, unit=vna_unit(chart.rh_values))
+            return self.with_vna_regressions(choices)
+        points = None
+        if bounds is not None:
+            period_rows = chart.periods.loc[chart.periods["period"].eq(period)]
+            plot = prepare_degradation_plot(chart.degradation_values, period_rows,
+                                            chart.degradation_deltas, include_original=True)
+            if plot is None:
+                raise ValueError("В выбранном режиме ВНА нет точек для фильтра.")
+            points = plot.original_points
+        filters = update_filter(chart.degradation_filters, points, period, metric, bounds)
+        return self._with_regression_selection(self.vna_regression_choices, filters)
+
+    def _with_regression_selection(self, choices, filters) -> CalculationSnapshot:
+        """Update every output from one accepted selection, retaining the input measurements."""
+        import pandas as pd
+        from reporting import update_regression_report
+        from RH_raschet import build_boundary_delta_table, calculate_nominal_hours, calculate_rh_windows
+        from degradation_chart import DATA_COLUMNS
+        from degradation_filters import quality_values
+        from vna_regression import REGRESSION_SECTION, resolve_vna_regression_windows, vna_regression_summary
+
+        chart = self.pressure_chart
+        tariffs = self.station_tariffs
+        if (chart is None or chart.rh_values is None or chart.degradation_values is None or
+                tariffs is None or self.regression_date_column is None):
+            raise ValueError("Сначала выполните расчёт с принятыми периодами.")
+        windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, choices)
+        choices = {number: choice for number, choice in choices.items() if choice.mode != "auto"}
+        if choices == self.vna_regression_choices and filters == chart.degradation_filters:
+            return self
+
+        delta = build_boundary_delta_table(chart.rh_values, chart.periods,
+                                           chart.degradation_values, vna_windows=windows, filters=filters)
+        economics = self._calculate_economics(tariffs, delta, windows, filters)
+        summary = vna_regression_summary(chart.periods, delta, economics, choices)
+        data = self._data_with_economic_result(economics)
+        updated_tables = {"Дельты по регрессиям": delta, "Экономика": economics["table"],
+                          REGRESSION_SECTION: summary}
+        old_power = {band.period: band.dates for band in chart.degradation_filters
+                     if band.metric == "power" and band.dates}
+        new_power = {band.period: band.dates for band in filters if band.metric == "power" and band.dates}
+        rh_results, nominal = chart.rh_results, None
+        if old_power != new_power:
+            rh_data = chart.rh_values.copy()
+            for period, records in chart.rh_values.groupby("period"):
+                rh_data.loc[records.index, "power"] = quality_values(records, period, "power", filters)
+            nominal = calculate_nominal_hours(rh_data)
+            rh_results, _ = calculate_rh_windows(rh_data)
+            updated_tables["Наработка и пороги"] = pd.DataFrame([{
+                "Порог Nприв, МВт": nominal["power_threshold"],
+                "Часы Nприв выше порога": nominal["power_hours"],
+                "Часы ВНА выше 80 %": nominal["vna_hours"],
+            }])
+        filter_section = "Ручные исключения из расчёта"
+        sections = [(key, updated_tables.get(key, table)) for key, table in self.sections
+                    if key != filter_section]
+        if filters:
+            labels = dict(DATA_COLUMNS)
+            sections.append((filter_section, pd.DataFrame([
+                {"Период": band.period, "Показатель": labels[band.metric],
+                 "Текущая нижняя граница": band.lower, "Текущая верхняя граница": band.upper,
+                 "Исключённый замер": date.strftime("%d.%m.%Y %H:%M:%S") if date is not None else "—"}
+                for band in filters for date in (sorted(band.dates) or [None])
+            ])))
+        return replace(
+            self, data=data, sections=sections,
+            pressure_chart=replace(chart, degradation_deltas=delta, degradation_filters=filters,
+                                   rh_results=rh_results),
+            report_data=update_regression_report(self.report_data, delta, economics, nominal_hours=nominal),
+            vna_regression_summary=summary, vna_regression_choices=choices,
+            automatic_economics_thresholds=economics["automatic_thresholds"],
+        )
+
+    def _data_with_economic_result(self, economics):
+        from data_assembly import AssembledData, apply_economic_columns
+
+        data = replace(self.data, values=self.data.values.copy())
+        if isinstance(data, AssembledData):
+            data.headers = dict(data.headers)
+            apply_economic_columns(data, economics)
+        else:
+            data.apply_economic_result(economics, self.regression_date_column)
+        return data
+
+    def _calculate_economics(self, tariffs, delta, windows, filters, *, local_thresholds=None):
+        from economics import calculate_economics
+        from time_axis import book_date_location
+
+        chart = self.pressure_chart
+        return calculate_economics(
+            chart.rh_values, chart.periods,
+            gas_price_rub_per_m3=tariffs.gas_rub_per_nm3,
+            electricity_price_rub_per_mwh=tariffs.electricity_rub_per_mwh,
+            electricity_cost_rub_per_mwh=tariffs.electricity_cost_rub_per_mwh,
+            vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows, filters=filters,
+            local_thresholds=self.local_economics_thresholds if local_thresholds is None else local_thresholds,
+            date_location=book_date_location(self.input_files[0] if self.input_files else None,
+                                             self.regression_date_column),
+        )
 
     def with_compressor_pair(self, period: int, rank: int) -> CalculationSnapshot:
         """A new export snapshot; analytical tables and TOP-10 stay untouched."""
@@ -52,7 +219,7 @@ class CalculationSnapshot:
         for item in context.get("periods", []):
             if item.get("number") == period:
                 # Keep the existing Word field name for template compatibility.
-                item["vna_top1"] = _vna_top_context([selected[period]])
+                item["vna_top1"] = _vna_top_context([selected[period]], context.get("vna_unit", "%"))
         by_algorithm = dict(self.pressure_chart.compressor_pair_ranks_by_algorithm or {})
         by_algorithm[self.pressure_chart.compressor_algorithm] = choices
         return replace(self, pressure_chart=replace(self.pressure_chart, compressor_pair_ranks=choices,
@@ -86,7 +253,7 @@ class CalculationSnapshot:
         context['compressor_algorithm'] = int(algorithm)
         for period in context.get('periods', []):
             row = selected.get(period.get('number'))
-            period['vna_top1'] = _vna_top_context([row] if row is not None else None)
+            period['vna_top1'] = _vna_top_context([row] if row is not None else None, context.get("vna_unit", "%"))
         slots = self.vna_section_slots
         if not slots:
             slots = tuple((index, title, int(table.attrs['period_number']))

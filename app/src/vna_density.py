@@ -1,12 +1,14 @@
 """Exact maximum plotted-point pair per VNA window, with >= 2/3 period span."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from functools import lru_cache
 
 import numpy as np
 import pandas as pd
 
 from VNA_full import MAX_DELTA_T, MAX_DELTA_P, MAX_DELTA_ETA, TOP_INTERVALS, _build_pair_result
+from vna_units import valid_vna, vna_interval_text, vna_tenth_cells, vna_unit, vna_window_starts
 
 PAIR_COLUMNS = ['date_1', 't_1', 'p_1', 'vna_1', 'tkk_1', 'pi_k_1', 'eta_1',
                 'date_2', 't_2', 'p_2', 'vna_2', 'tkk_2', 'pi_k_2', 'eta_2',
@@ -47,6 +49,7 @@ def density_period_top10(values, period_number, date_start, date_end):
     if missing:
         raise ValueError('Для алгоритма 2 не хватает параметров: ' + ', '.join(missing))
     frame = values.copy()
+    unit = vna_unit(values)
     frame['date'] = pd.to_datetime(frame['date'], errors='coerce')
     frame = frame.sort_values('date', kind='stable').reset_index(drop=True)
     dates = pd.DatetimeIndex(pd.to_datetime(frame['date'], errors='coerce'))
@@ -61,7 +64,7 @@ def density_period_top10(values, period_number, date_start, date_end):
         numeric = table.select_dtypes(include='number').columns
         table[numeric] = table[numeric].round(3)
         table.attrs.update(period_number=int(period_number), algorithm=2,
-                           quality=quality, empty_reason=reason)
+                           quality=quality, empty_reason=reason, vna_unit=unit)
         return table
 
     if pd.isna(start) or pd.isna(end) or end <= start:
@@ -82,7 +85,7 @@ def density_period_top10(values, period_number, date_start, date_end):
     vna = pd.to_numeric(frame['vna'], errors='coerce').to_numpy(dtype=float)
     pi = pd.to_numeric(frame['pi_k'], errors='coerce').to_numpy(dtype=float)
     tkk = pd.to_numeric(frame['tkk'], errors='coerce').to_numpy(dtype=float)
-    in_vna = np.isfinite(vna) & (vna >= 0) & (vna < 100)
+    in_vna = valid_vna(vna, unit, percent_max=100, include_upper=False)
     valid = inside & in_vna & np.isfinite(raw).all(axis=1) & np.isfinite(pi)
     quality.update(invalid_plot_rows=int((~valid).sum()),
                    vna_outside_search=int((~in_vna).sum()),
@@ -92,7 +95,9 @@ def density_period_top10(values, period_number, date_start, date_end):
     reason = 'Нет пар по допускам и размаху не менее 2/3 периода.'
     if valid.sum() < 2 or int(date_ns[valid].max())-int(date_ns[valid].min()) < minimum_span:
         return result([], reason)
-    cells = np.searchsorted(np.arange(1001, dtype=float)/10., vna, side='right')-1
+    accepted_cells = vna_tenth_cells(vna[in_vna], unit)
+    cells = np.zeros(len(vna), dtype=accepted_cells.dtype)
+    cells[in_vna] = accepted_cells
     groups = {}
     for index in np.flatnonzero(valid):
         index = int(index)
@@ -102,24 +107,25 @@ def density_period_top10(values, period_number, date_start, date_end):
         elif date_ns[index] > date_ns[groups[key][1]]:
             groups[key][1] = index
     keys = list(groups)
-    group_cells = np.array([key[0] for key in keys])
+    group_cells = np.array([key[0] for key in keys], dtype=cells.dtype)
     group_raw = np.array([key[1:] for key in keys])
     group_round = np.round(group_raw, 3)
     extremes = np.array(list(groups.values()), dtype=int)
     first_ns, last_ns = date_ns[extremes[:, 0]], date_ns[extremes[:, 1]]
     quality['parameter_groups'] = len(keys)
     valid_bits = sum(1 << int(index) for index in np.flatnonzero(valid))
-    cell_bits = [0]*1000
+    cell_bits = {}
     for index in np.flatnonzero(in_vna):
-        cell_bits[int(cells[index])] |= 1 << int(index)
+        cell = int(cells[index])
+        cell_bits[cell] = cell_bits.get(cell, 0) | (1 << int(index))
+    occupied = sorted(cell_bits)
     prefixes = [0]
-    for bits in cell_bits:
-        prefixes.append(prefixes[-1] | bits)
+    for cell in occupied:
+        prefixes.append(prefixes[-1] | cell_bits[cell])
     windows = {}
-    min_cell, max_cell = int(cells[in_vna].min()), int(cells[in_vna].max())
     for width in range(1, 11):
-        for left in range(min_cell, min(max_cell, 1000-width)+1):
-            mask = prefixes[left+width] ^ prefixes[left]
+        for left in vna_window_starts(occupied, width, unit):
+            mask = prefixes[bisect_left(occupied, left + width)] ^ prefixes[bisect_left(occupied, left)]
             if mask and mask not in windows:
                 windows[mask] = (width, left)
     ranges = [_Ranges(rounded[:, axis], valid) for axis in range(3)]
@@ -203,7 +209,7 @@ def density_period_top10(values, period_number, date_start, date_end):
         i, j, mask = best
         pair = _build_pair_result(dates, raw[:, 0], raw[:, 1], vna, tkk, pi, raw[:, 2], i, j)
         score = (*best_score[:3], -width, -left, *best_score[3:])
-        pair.update(vna_interval=f'{left/10.:.1f}-{(left+width)/10.:.1f}',
+        pair.update(vna_interval=vna_interval_text(left/10, (left+width)/10, unit),
                     plot_points=best_score[0], count=raw_window.bit_count(),
                     share_percent=raw_window.bit_count()/len(frame)*100, score=score)
         if mask not in top or score > top[mask]['score']:

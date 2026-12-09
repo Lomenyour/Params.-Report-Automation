@@ -203,10 +203,20 @@ def load_source_data(
     result = pd.DataFrame(index=raw.index)
     pressure_targets = {"p_atm_pa": "Па", "p_nk_pa": "Па", "p_kk_mpa": "МПа", "gas_pressure": "МПа"}
     from parameter_mapping import header_unit, unit_factor, PRESSURE_UNITS
+    result.attrs["vna_unit"] = raw.attrs.get("vna_unit", "%")
     for short_name, canonical_names in SHORT_NAMES.items():
         for canonical_name in canonical_names:
             if canonical_name in raw.columns:
                 result[short_name] = raw[canonical_name]
+                if short_name == "vna":
+                    source_header = raw_headers[list(raw.columns).index(canonical_name)]
+                    unit = header_unit(source_header)
+                    if unit == "°":
+                        result.attrs["vna_unit"] = unit
+                    elif unit == "о.е.":
+                        result[short_name] = (
+                            pd.to_numeric(result[short_name], errors="coerce") * unit_factor(unit, "%")
+                        )
                 if short_name in pressure_targets:
                     source_header = raw_headers[list(raw.columns).index(canonical_name)]
                     unit = header_unit(source_header)
@@ -262,6 +272,8 @@ def prepare_rh_data(source: pd.DataFrame) -> pd.DataFrame:
     result["date"] = pd.to_datetime(result["date"], errors="coerce")
     for column in result.columns[1:]:
         result[column] = pd.to_numeric(result[column], errors="coerce")
+    if "date_original" in source:
+        result["date_original"] = source["date_original"]
     return result.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
 
 

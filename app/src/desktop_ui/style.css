@@ -286,6 +286,8 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-figure { display: block; width: 100%; height: auto; user-select: none; }
 #desktop .gtu-pressure-head { display:grid; grid-template-columns:minmax(0,1fr) auto; }
 #desktop .gtu-pressure-probe { position:absolute; cursor:crosshair; touch-action:none; user-select:none; }
+#desktop .gtu-period-event-overlay { position:absolute; inset:0; pointer-events:none; }
+#desktop .gtu-period-event-mark { position:absolute; transform:translate(-50%,-50%) rotate(-90deg); white-space:nowrap; padding:2px 5px; border:1px solid #000; background:#fff; color:#000; font:12px "Times New Roman",serif; }
 #desktop .gtu-pressure-probe:focus-visible { outline:2px solid #2563eb; outline-offset:3px; }
 #desktop .gtu-probe-line { position:absolute; top:0; bottom:0; border-left:2px dashed #111827; pointer-events:none; }
 #desktop .gtu-probe-handle { position:absolute; top:-5px; left:-6px; width:10px; height:10px; border-radius:50%; background:#111827; box-shadow:0 0 0 2px white; }
@@ -365,9 +367,39 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 #desktop .gtu-dialog-actions { flex-shrink: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 #desktop .gtu-dialog p { line-height: 1.6; }
+#desktop .gtu-dialog[data-kind="periodEvents"] { width:min(460px,100%); }
+#desktop .gtu-dialog[data-kind="tariffs"] { width:min(410px,100%); }
+#desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariffs { padding:5px; }
+#desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariff { grid-template-columns:minmax(0,1fr) minmax(84px,39%); }
+#desktop .gtu-dialog[data-kind="economicsThresholds"] { width:min(510px,100%); }
+#desktop .gtu-economics-threshold-period { padding:10px 0; border-top:1px solid var(--gtu-line); }
+#desktop .gtu-economics-threshold-period h4 { margin:0 0 4px; }
+#desktop .gtu-economics-threshold-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:8px; }
+#desktop .gtu-economics-threshold-fields label { display:grid; gap:4px; min-width:0; font-size:13px; }
+#desktop .gtu-economics-threshold-fields input { width:100%; box-sizing:border-box; }
+#desktop .gtu-dialog[data-kind="periodEvents"] .gtu-dialog-body { padding:5px; }
+#desktop .gtu-period-event-form, #desktop .gtu-period-event-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
+#desktop .gtu-period-event-form { gap:12px; }
+#desktop .gtu-period-event-form label[hidden] { display:none; }
+#desktop .gtu-period-event-form button { justify-self:end; }
+#desktop .gtu-period-event-list { list-style:none; padding:0; margin:0; }
+#desktop .gtu-period-event-list li { display:flex; justify-content:space-between; gap:12px; align-items:center; padding:8px 0; border-bottom:1px solid var(--gtu-border); }
+#desktop .gtu-period-event-list strong, #desktop .gtu-period-event-list small { display:block; overflow-wrap:anywhere; }
+#desktop .gtu-dialog[data-kind="vnaRegressions"] .gtu-dialog-body { padding:5px; }
+#desktop .gtu-vna-regression-period { display:grid; gap:6px; padding:10px 0; border-top:1px solid var(--gtu-line); }
+#desktop .gtu-vna-regression-period h4, #desktop .gtu-vna-regression-period p { margin:0; }
+#desktop .gtu-vna-regression-period label { display:grid; gap:4px; min-width:0; }
+#desktop .gtu-vna-manual { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+#desktop .gtu-vna-manual label:first-child { grid-column:1 / -1; }
+#desktop .gtu-vna-manual[hidden], #desktop .gtu-vna-manual label[hidden] { display:none; }
 #desktop .gtu-passport-notes { margin: 0 0 12px; padding-left: 18px; list-style: disc; line-height: 1.5; }
 #desktop .gtu-passport-notes li { margin: 0; padding-left: 2px; }
 #desktop .gtu-passport-notes li::marker { font-weight: 700; }
+#desktop .gtu-book-gas-mode { display:flex; align-items:center; gap:8px; margin:4px 0 12px; }
+#desktop .gtu-book-gas-mode input { accent-color:var(--gtu-text); }
+#desktop .gtu-book-gas-fields { padding:5px; }
+#desktop .gtu-book-gas-fields label { display:grid; gap:4px; margin:10px 0; }
+#desktop .gtu-book-gas-summary { white-space:pre-line; }
 #desktop .gtu-dialog[data-kind="mapping"] { width: min(900px, 100%); }
 #desktop .gtu-dialog[data-kind="corrections"] { width: min(920px, 100%); }
 #desktop .gtu-coefficient-group { padding: 10px 0; border-bottom: 1px solid var(--gtu-border); }
@@ -380,6 +412,7 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-mapping-table .gtu-field { padding: 7px 8px; min-height: 34px; }
 #desktop .gtu-overlay.periods { background: transparent; pointer-events: none; justify-items: end; align-items: end; }
 #desktop .gtu-overlay.periods .gtu-dialog { pointer-events: auto; width: min(520px, calc(100% - 20px)); }
+#desktop .gtu-overlay.periods .gtu-dialog[data-kind="vnaRegressions"] { justify-self:start; width:min(430px,100%); max-height:min(590px,calc(100dvh - 40px)); }
 #desktop .gtu-overlay.periods .gtu-dialog-head { cursor: move; user-select: none; }
 #desktop .gtu-dialog.collapsed .gtu-dialog-body, #desktop .gtu-dialog.collapsed .gtu-dialog-actions { display: none; }
 #desktop .gtu-dialog.collapsed .gtu-dialog-head { margin: 0; }
@@ -443,6 +476,8 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-book-table td { vertical-align:middle; padding-block:7px; }
 #desktop .gtu-book-table .gtu-choice { margin:0; }
 #desktop .gtu-book-table .gtu-field { height:36px; min-height:36px; box-sizing:border-box; }
+#desktop .gtu-book-table tr:has(.gtu-book-role-conflict:not(:empty)) td { vertical-align:top; }
+#desktop .gtu-book-role-conflict:not(:empty) { display:block; margin-top:4px; overflow-wrap:anywhere; }
 #desktop .gtu-book-toolbar { margin:8px 0 12px; display:flex; gap:10px; flex-wrap:wrap; }
 #desktop .gtu-formula-table { table-layout:fixed; width:100%; }
 #desktop .gtu-formula-table th:first-child { width:32%; }
@@ -454,3 +489,31 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog[data-kind="bookCorrections"] { width:min(1100px,calc(100vw - 32px)); }
 #desktop .gtu-book-table[hidden], #desktop .gtu-book-formulas[hidden] { display:none; }
 #desktop .gtu-formula-text { white-space:normal; overflow-wrap:anywhere; font-size:12px; line-height:1.45; color:var(--gtu-text); margin:5px 0; }
+.gtu-degradation-controls, .gtu-degradation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.gtu-degradation-toolbar {
+  position: sticky;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 2;
+  background: var(--gtu-panel);
+  padding: 5px 5px 8px;
+}
+.gtu-degradation-controls [hidden] { display: none; }
+#desktop .gtu-degradation-toolbar :focus-visible { outline-offset: 1px; }
+#desktop .gtu-degradation-controls .gtu-degradation-period { width: 174px; max-width: 100%; }
+#desktop .gtu-degradation-controls .gtu-degradation-metric { width: 194px; max-width: 100%; }
+.gtu-degradation-option, .gtu-degradation-bound { display: inline-flex; align-items: center; gap: 6px; }
+#desktop .gtu-degradation-bound input { width: 88px; }
+.gtu-degradation-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.gtu-degradation-status { flex: 1 1 220px; line-height: 1.5; }
+.gtu-degradation-zoom { display: flex; gap: 6px; margin-inline-start: auto; }
+#desktop .gtu-degradation-zoom .gtu-action { min-height: 30px; padding: 3px 9px; }
+.gtu-degradation-chart { display: block; width: 100%; min-width: 680px; height: auto; touch-action: none; }
+.gtu-degradation-legend { justify-content: center; margin: 8px 0 4px; }
+.gtu-degradation-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.gtu-degradation-legend i { width: 7px; height: 7px; border-radius: 50%; }

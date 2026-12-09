@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 
 import numpy as np
 import pandas as pd
@@ -26,7 +25,7 @@ from openpyxl.utils.datetime import to_excel
 from openpyxl.worksheet.worksheet import Worksheet
 
 from data_loader import SHORT_NAMES, _map_headers, available_pressure_channels
-from chart_events import ChartEvent
+from chart_events import ChartEvent, PeriodEvent, position_period_events
 from chart_text import FONT_SIZE, LABEL_SIZE, RichDataLabel, rich_text
 from degradation_chart import (
     add_degradation_chart,
@@ -37,16 +36,12 @@ from compressor_degradation_chart import (
     prepare_compressor_plots,
 )
 from rh_chart import prepare_rh_plots, add_rh_charts
+from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
+from vna_units import vna_unit
 
-
-PRESSURE_CHANNELS = {
-    "vlo": ("ВЛО, Па", "0070C0"),
-    "fgo": ("ФГО, Па", "00B050"),
-    "fso": ("ФСО, Па", "17BECF"),
-    "fto": ("ФТО, Па", "00B0F0"),
-    "fgo_fto": ("ФГО+ФТО, Па", "00B050"),
-}
-POWER_COLOR = "C00000"
+PRESSURE_CHANNELS = {key: (f"{title}, Па", CHANNEL_COLORS[key]) for key, title in (
+    ("vlo", "ВЛО"), ("fgo", "ФГО"), ("fso", "ФСО"), ("fto", "ФТО"), ("fgo_fto", "ФГО+ФТО"),
+)}
 CHART_WIDTH_CM = 42
 CHART_HEIGHT_CM = 18
 TABLE_START_ROW = 40
@@ -71,6 +66,8 @@ class PressureChartData:
     compressor_algorithm: int = 1
     vna_top10_algorithms: dict[int, list[pd.DataFrame]] | None = None
     compressor_pair_ranks_by_algorithm: dict[int, dict[int, int]] | None = None
+    period_events: tuple[PeriodEvent, ...] = ()
+    degradation_filters: tuple = ()
 
 
 def _number(frame, key):
@@ -120,16 +117,6 @@ def _axis_title(axis, title):
     axis.title.tx.rich = rich_text(title, bold=True)
 
 
-def _scale_max(values):
-    values = pd.to_numeric(pd.Series(values), errors="coerce")
-    valid = values[np.isfinite(values) & (values >= 0)]
-    maximum = float(valid.max()) if not valid.empty else 1.0
-    if maximum <= 0:
-        return 1.0
-    step = 10 ** math.floor(math.log10(maximum)) / 5
-    return math.ceil(maximum * 1.18 / step) * step
-
-
 def _cache(values, *, dates=False):
     points = []
     for index, value in enumerate(values):
@@ -146,7 +133,7 @@ def _cache(values, *, dates=False):
                    ptCount=len(values), pt=points)
 
 
-def _point_series(sheet, key, title, color, frame, index):
+def _point_series(sheet, key, title, color, frame, index, *, marker="circle"):
     row_count = len(frame)
     x = Reference(sheet, min_col=HELPER_START_COLUMN, min_row=2, max_row=row_count + 1)
     y = Reference(sheet, min_col=HELPER_START_COLUMN + index, min_row=2, max_row=row_count + 1)
@@ -154,7 +141,7 @@ def _point_series(sheet, key, title, color, frame, index):
     series.xVal.numRef.numCache = _cache(frame["date"], dates=True)
     series.yVal.numRef.numCache = _cache(_number(frame, key))
     series.graphicalProperties.line.noFill = True
-    series.marker.symbol = "circle"
+    series.marker.symbol = marker
     series.marker.size = 2
     series.marker.graphicalProperties.solidFill = color
     series.marker.graphicalProperties.line.solidFill = color
@@ -162,11 +149,11 @@ def _point_series(sheet, key, title, color, frame, index):
     return series
 
 
-def _period_series(sheet, row, points, title, label=False, arrow=False, vertical=False):
+def _period_series(sheet, row, points, title, label=False, arrow=False, vertical=False, series_title=None):
     count = len(points)
     x = Reference(sheet, min_col=PERIOD_HELPER_COLUMN, min_row=row, max_row=row + count - 1)
     y = Reference(sheet, min_col=PERIOD_HELPER_COLUMN + 1, min_row=row, max_row=row + count - 1)
-    series = Series(y, x, title=title)
+    series = Series(y, x, title=title if series_title is None else series_title)
     series.xVal.numRef.numCache = _cache([point[0] for point in points], dates=True)
     series.yVal.numRef.numCache = _cache([point[1] for point in points])
     series.marker.symbol = "none"
@@ -198,7 +185,7 @@ def _boundary_record(boundaries, number, tag):
     return None if found.empty else found.iloc[0]
 
 
-def _callout(record, keys):
+def _callout(record, keys, unit="%"):
     if record is None or str(record.get("дата", "—")) == "—":
         return "Нет подходящей граничной точки"
     date = _boundary_value(record.get("дата"), is_date=True)
@@ -212,7 +199,7 @@ def _callout(record, keys):
     for key in keys:
         title = PRESSURE_CHANNELS[key][0].removesuffix(", Па")
         lines.append(f"ΔP{title} = {value(title)} Па;")
-    lines += [f"αВНА = {value('ВНА')} %;", f"NГТУ = {value('N')} МВт."]
+    lines += [f"αВНА = {value('ВНА')} {unit};", f"NГТУ = {value('N')} МВт."]
     return "\n".join(lines)
 
 
@@ -313,7 +300,8 @@ def _boundary_tables(sheet, periods, boundaries):
                 merge(row, column + 2, column + 4)
                 label = "Дата точки" if key == "дата" else (
                     f"{key}, Па" if key in {"ВЛО", "ФГО", "ФСО", "ФТО", "ФГО+ФТО"}
-                    else f"{key}, МВт" if key in {"N", "Nприв"} else key
+                    else f"{key}, МВт" if key in {"N", "Nприв"}
+                    else "ВНА, °" if key == "ВНА" and vna_unit(boundaries) == "°" else key
                 )
                 put(row, column, label)
                 put(row, column + 2, _boundary_value(
@@ -343,7 +331,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     if frame.empty or not keys:
         plot = prepare_degradation_plot(
             source.degradation_values, source.periods,
-            source.degradation_deltas,
+            source.degradation_deltas, filters=source.degradation_filters,
         )
         if plot is None and not compressor_plots and not rh_plots:
             sheet.append(["Нет исходных данных для диаграмм."])
@@ -375,9 +363,9 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
             sheet.append([values.get(column) for column in range(1, max(values) + 1)] if values else [])
         return sheet
     series_keys = keys + (["power_n"] if "power_n" in columns and np.isfinite(_number(frame, "power_n")).any() else [])
-    pressure_max = max(500, math.ceil(_scale_max(pd.concat(
+    pressure_low, pressure_max, pressure_step = pressure_grid(pd.concat(
         [_number(frame, key) for key in keys], ignore_index=True,
-    )) / 50) * 50)
+    ))
     chart = ScatterChart()
     chart.title = None
     chart.roundedCorners = False
@@ -399,23 +387,20 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     chart.x_axis.numFmt = "dd.mm.yyyy"
     chart.x_axis.txPr = _text()
     chart.y_axis.txPr = _text()
-    chart.y_axis.scaling.min = 0
+    chart.y_axis.scaling.min = pressure_low
     chart.y_axis.scaling.max = pressure_max
     chart.y_axis.numFmt = "0"
     chart.y_axis.tickLblPos = "nextTo"
-    chart.y_axis.majorUnit = math.ceil(pressure_max / 500) * 50
+    chart.y_axis.majorUnit = pressure_step
     chart.y_axis.minorUnit = chart.y_axis.majorUnit / 5
-    chart.y_axis.majorGridlines = _grid("000000", 12700)
-    chart.y_axis.minorGridlines = _grid("A6A6A6", 6350)
-    chart.x_axis.majorGridlines = _grid("000000", 12700)
-    chart.x_axis.minorGridlines = _grid("A6A6A6", 6350)
-    lower, upper = frame["date"].iloc[[0, -1]]
-    padding = pd.Timedelta(days=max(1, math.ceil((upper - lower).total_seconds() / 86400 * 0.1)))
-    lower, upper = lower.normalize() - padding, upper.normalize() + padding
+    chart.y_axis.majorGridlines = _grid(MAJOR_GRID, 9525)
+    chart.y_axis.minorGridlines = _grid(MINOR_GRID, 6350)
+    chart.x_axis.majorGridlines = _grid(MAJOR_GRID, 9525)
+    chart.x_axis.minorGridlines = _grid(MINOR_GRID, 6350)
+    lower, upper, step = date_grid(frame["date"])
     chart.x_axis.scaling.min = to_excel(lower.to_pydatetime())
     chart.x_axis.scaling.max = to_excel(upper.to_pydatetime())
-    span_days = max(1, (upper - lower).total_seconds() / 86400)
-    chart.x_axis.majorUnit = next((days for days in (1, 2, 5, 10, 20, 25, 50, 100, 150, 200, 365) if days >= span_days / 6), 365)
+    chart.x_axis.majorUnit = step
     chart.x_axis.minorUnit = chart.x_axis.majorUnit / 5
     chart.x_axis.tickLblPos = "low"
     chart.y_axis.crosses = "min"
@@ -444,7 +429,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
         title, color = PRESSURE_CHANNELS[key]
         chart.series.append(_point_series(
             sheet, key, f"Перепад давления на {title.removesuffix(', Па')}",
-            color, frame, index,
+            color, frame, index, marker="diamond" if key == "fgo" and "fgo_fto" in keys else "circle",
         ))
     helper_points = []
     hide_legend = []
@@ -479,7 +464,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
                    f"{period.date_start:%d.%m.%Y} - {period.date_end:%d.%m.%Y}", label=True)
         for offset, tag in enumerate(("нач", "кон")):
             add_helper([(callout_dates[index * 2 + offset], pressure_max * 0.78)],
-                       _callout(_boundary_record(source.boundaries, number, tag), keys), label=True)
+                       _callout(_boundary_record(source.boundaries, number, tag), keys, vna_unit(source.values)), label=True)
     grouped_events = {}
     for event in source.events:
         moment = pd.Timestamp(event.date)
@@ -489,6 +474,11 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
         title = " / ".join(labels)
         add_helper([(moment, 0.0), (moment, pressure_max)], f"Событие: {title}")
         add_helper([(moment, pressure_max * 0.52)], title, label=True, vertical=True)
+    for moment, level, label in position_period_events(
+        getattr(source, "period_events", ()), periods, lower, display_periods,
+    ):
+        add_helper([(moment, pressure_max * level)], label, label=True, vertical=True,
+                   series_title=f"Событие между периодами · {label}")
     chart.legend.legendEntry = [LegendEntry(idx=index, delete=True) for index in hide_legend]
 
     if "power_n" in series_keys:
@@ -504,10 +494,8 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
         power.y_axis.axPos = "r"
         _axis_title(power.y_axis, "Мощность ГТУ, МВт")
         power.y_axis.crosses = "max"
-        max_power = _number(frame, "power_n").max()
-        power.y_axis.scaling.min = 0 if max_power < 50 else 50
-        power.y_axis.scaling.max = 100 if max_power <= 100 else _scale_max(_number(frame, "power_n"))
-        power.y_axis.majorUnit = 5 if power.y_axis.scaling.max <= 100 else 10
+        low, high, step = power_grid(_number(frame, "power_n"))
+        power.y_axis.scaling.min, power.y_axis.scaling.max, power.y_axis.majorUnit = low, high, step
         power.y_axis.numFmt = "0"
         power.y_axis.tickLblPos = "nextTo"
         power.y_axis.txPr = _text()
@@ -522,6 +510,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     table_cells, visible_bottom = _boundary_tables(sheet, periods, source.boundaries)
     degradation_plot = prepare_degradation_plot(
         source.degradation_values, periods, source.degradation_deltas,
+        filters=source.degradation_filters,
     )
     if degradation_plot is not None:
         degradation_cells, degradation_bottom = add_degradation_chart(

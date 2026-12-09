@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import asdict, replace
 import inspect
 import io
 import json
@@ -15,11 +16,13 @@ import types
 from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.dates import date2num, num2date
 
 import app as workflow
 import chart_events_ui as events_ui
-from chart_events import format_chart_events
-from station_profiles import sensor_target_columns, unit_number
+from chart_events import (PERIOD_EVENT_PRESETS, PeriodEvent, format_chart_events,
+                          period_event_slots, position_period_events)
+from station_profiles import StationTariffs, sensor_target_columns, unit_number
 from ui_theme import RESULT_TABS
 from gas_passport_ui import passport_fields, passport_from_fields, history_rows, history_from_rows
 from gas_composition import ch_model
@@ -31,20 +34,26 @@ from compressor_degradation_chart import (
     prepare_compressor_plots, selected_compressor_pairs, compressor_pair_point_counts,
 )
 from compressor_preview import render_compressor_preview
+from degradation_preview import degradation_preview
+from economics import LocalEconomicsThresholds
 from pressure_probe import pressure_probe_payload
+from time_axis import DateValidationError
+from vna_regression import VNARegressionChoice
+from vna_units import vna_unit
+from workbook_gas import FIELDS as FALLBACK_GAS_FIELDS, WorkbookGasSettings
 
 
 # Это те же code objects, что и у проверенного сценария. Меняется только
 # окружение UI: диалоги и переменные вместо Tkinter общаются с Qt WebChannel.
 WORKFLOW_METHODS = (
-    "_invalidate_results", "_update_input_controls", "_apply_station",
+    "_invalidate_results", "_update_input_controls", "_set_tariff_fields", "_apply_station",
     "_on_station_changed", "_selected_turbine", "_on_unit_changed", "_on_mode_changed", "_on_raw_sheet_changed",
     "clear_raw_file", "choose_file", "review_chart_events", "_clear_mapping",
     "review_book_mapping", "_ensure_book_mapping",
     "choose_raw_file", "review_mapping", "start_calculation", "_parse_tariff",
     "_calculation_worker", "_poll_output", "_periods_text", "_format_cell", "review_gas_passport", "review_corrections",
     "_build_vna_overview", "_show_results", "generate_excel_report",
-    "generate_word_report", "_start_export", "_export_worker", "_show_export_result",
+    "generate_word_report", "_start_export", "_export_worker", "_show_export_result", "_prepare_gas_profile",
 )
 
 
@@ -60,19 +69,14 @@ def reuse_function(function, replacements):
 
 class Value:
     def __init__(self, value="", changed=lambda: None):
-        self.value, self.changed, self.traces = str(value), changed, []
+        self.value, self.changed = str(value), changed
 
     def get(self):
         return self.value
 
     def set(self, value):
         self.value = str(value)
-        for callback in self.traces:
-            callback("", "", "write")
         self.changed()
-
-    def trace_add(self, _mode, callback):
-        self.traces.append(callback)
 
 
 class Control:
@@ -158,6 +162,166 @@ class Dialog:
         self.controller.dialog = None
         self.controller.dialog_changed.emit("null")
         self.loop.quit()
+
+
+class PeriodEventsDialog(Dialog):
+    def __init__(self, controller):
+        super().__init__(controller, {"kind": "periodEvents", "title": "События на перепадах"})
+        chart = controller.last_result.pressure_chart
+        self.slots = period_event_slots(chart.periods)
+        self.payload.update(presets=PERIOD_EVENT_PRESETS, slots=[
+            {"key": number, "text": title} for number, title in self.slots.items()
+        ])
+
+    def refresh(self):
+        events = getattr(self.controller.last_result.pressure_chart, "period_events", ())
+        self.payload["events"] = [
+            {"text": event.label, "place": self.slots[event.before_period]} for event in events
+        ]
+        self.controller.dialog_changed.emit(json.dumps(self.payload, ensure_ascii=False))
+
+    def accept(self, payload):
+        controller = self.controller
+        snapshot = controller.last_result
+        chart = snapshot.pressure_chart
+        events = getattr(chart, "period_events", ())
+        action = payload.get("action")
+        if action == "add":
+            slot, text = payload.get("slot"), payload.get("text")
+            if type(slot) is not int or slot not in self.slots or not isinstance(text, str) or not text.strip():
+                return
+            events += (PeriodEvent(slot, text.strip()),)
+        elif action == "remove":
+            index = payload.get("index")
+            if type(index) is not int or not 0 <= index < len(events):
+                return
+            events = events[:index] + events[index + 1:]
+        else:
+            return
+        controller.last_result = replace(snapshot, pressure_chart=replace(chart, period_events=events))
+        controller.publish_state()
+        self.refresh()
+
+
+class VNARegressionDialog(Dialog):
+    def __init__(self, controller):
+        snapshot = controller.last_result
+        self.unit = vna_unit(snapshot.pressure_chart.rh_values)
+        summaries = snapshot.vna_regression_summary.set_index("Период").to_dict("index")
+        self.numbers = set(summaries)
+        periods = []
+        for row in snapshot.pressure_chart.periods.itertuples(index=False):
+            number = int(row.period)
+            periods.append({
+                "number": number,
+                "dates": f"{row.date_start:%d.%m.%Y} – {row.date_end:%d.%m.%Y}",
+                "choice": asdict(snapshot.vna_regression_choices.get(number, VNARegressionChoice())),
+                "summary": summaries[number],
+            })
+        super().__init__(controller, {"kind": "vnaRegressions", "title": "ВНА для регрессий",
+                                      "periods": periods, "vna_unit": self.unit})
+
+    def accept(self, payload):
+        choices = {}
+        try:
+            for row in payload.get("choices", []):
+                number = row["period"]
+                if type(number) is not int or number not in self.numbers or number in choices:
+                    raise ValueError("Проверьте список периодов.")
+                try:
+                    choices[number] = VNARegressionChoice(row["mode"], row.get("lower"), row.get("upper"), unit=self.unit)
+                except ValueError as error:
+                    raise ValueError(f"Период {number}. {error}") from error
+            if set(choices) != self.numbers:
+                raise ValueError("Выберите режим ВНА для каждого периода.")
+        except (ValueError, TypeError, KeyError) as error:
+            self.controller.messages.showerror("ВНА для регрессий", str(error))
+            return
+        self.destroy()
+        self.controller._start_vna_regressions(choices)
+
+
+class TariffsDialog(Dialog):
+    def __init__(self, controller):
+        self.snapshot = controller.last_result
+        note = self.snapshot.report_data.get("station", {}).get("name") or controller.station_var.get()
+        values = {key: workflow.tariff_input_value(value)
+                  for key, value in asdict(self.snapshot.station_tariffs).items()}
+        super().__init__(controller, {"kind": "tariffs", "title": "Изменить тарифы",
+                                      "note": note, "values": values})
+
+    def accept(self, payload):
+        controller = self.controller
+        if self.snapshot is not controller.last_result or not controller._can_edit_tariffs():
+            self.destroy()
+            return
+        try:
+            values = payload["values"]
+            tariffs = StationTariffs(
+                controller._parse_tariff(values["gas_rub_per_nm3"], "тарифа газа"),
+                controller._parse_tariff(values["electricity_rub_per_mwh"], "тарифа электроэнергии"),
+                controller._parse_tariff(values["electricity_cost_rub_per_mwh"], "себестоимости электроэнергии"),
+            )
+        except (KeyError, TypeError):
+            controller.messages.showerror("Ошибка тарифа", "Заполните все три тарифа.")
+            return
+        except ValueError as error:
+            controller.messages.showerror("Ошибка тарифа", str(error))
+            return
+        self.destroy()
+        if tariffs == self.snapshot.station_tariffs:
+            controller._set_tariff_fields(tariffs)
+            return
+        controller._start_snapshot_update(lambda: self.snapshot.with_tariffs(tariffs), "Пересчёт экономики")
+
+
+class EconomicsThresholdsDialog(Dialog):
+    def __init__(self, controller):
+        self.snapshot = snapshot = controller.last_result
+        chart = snapshot.pressure_chart
+        self.unit = vna_unit(chart.rh_values)
+        self.numbers = set(snapshot.automatic_economics_thresholds)
+        periods = []
+        for row in chart.periods.itertuples(index=False):
+            number = int(row.period)
+            periods.append({
+                "number": number,
+                "dates": f"{row.date_start:%d.%m.%Y} – {row.date_end:%d.%m.%Y}",
+                "automatic": asdict(snapshot.automatic_economics_thresholds[number]),
+                "manual": asdict(snapshot.local_economics_thresholds.get(number, LocalEconomicsThresholds())),
+            })
+        super().__init__(controller, {"kind": "economicsThresholds", "title": "Изменить местные пороги",
+                                      "periods": periods, "vna_unit": self.unit})
+
+    def accept(self, payload):
+        controller = self.controller
+        if self.snapshot is not controller.last_result or not controller._can_edit_economics_thresholds():
+            self.destroy()
+            return
+        thresholds = {}
+        try:
+            for row in payload["periods"]:
+                number = row["period"]
+                if type(number) is not int or number not in self.numbers or number in thresholds:
+                    raise ValueError("Проверьте список периодов.")
+                try:
+                    thresholds[number] = LocalEconomicsThresholds.from_values(row["power"], row["vna"], self.unit)
+                except ValueError as error:
+                    raise ValueError(f"Период {number}. {error}") from error
+            if set(thresholds) != self.numbers:
+                raise ValueError("Проверьте список периодов.")
+        except (KeyError, TypeError):
+            controller.messages.showerror("Местные пороги", "Проверьте поля для каждого периода.")
+            return
+        except ValueError as error:
+            controller.messages.showerror("Местные пороги", str(error))
+            return
+        self.destroy()
+        overrides = {number: values for number, values in thresholds.items()
+                     if values.power is not None or values.vna is not None}
+        if overrides != self.snapshot.local_economics_thresholds:
+            controller._start_snapshot_update(
+                lambda: self.snapshot.with_local_economics_thresholds(overrides), "Пересчёт экономики по местным порогам")
 
 
 class MappingDialog(Dialog):
@@ -248,17 +412,26 @@ class EventsDialog(Dialog):
 
 
 class GasPassportDialog(Dialog):
-    def __init__(self, parent, passport, station_id, unit, station_name):
+    def __init__(self, parent, passport, station_id, unit, station_name, *, fallback=None):
         super().__init__(parent, {"kind": "gasPassport", "title": f"Паспорт газа — {station_name} ГТ-{unit}",
                                   "entries": history_rows(passport), "empty_fields": passport_fields(None),
                                   'ch_model':ch_model(),
                                   "warning": passport.composition_warning if passport else ""})
         self.station_id, self.unit = station_id, unit
+        if fallback is not None:
+            self.payload['fallback'] = {'enabled': fallback.settings is not None,
+                'values': asdict(fallback.settings or WorkbookGasSettings()),
+                'fields': FALLBACK_GAS_FIELDS,
+                'methane': fallback.components.get('Methane'), 'summary': fallback.summary()}
 
     def accept(self, payload):
         try:
-            self.result = (history_from_rows(payload["entries"], self.station_id, self.unit) if "entries" in payload
-                           else passport_from_fields(payload.get("values", {}), self.station_id, self.unit))
+            if payload.get('withoutPassport') and 'fallback' in self.payload:
+                self.result = WorkbookGasSettings.from_fields(payload.get('fallbackValues', {}))
+            elif 'entries' in payload:
+                self.result = history_from_rows(payload['entries'], self.station_id, self.unit)
+            else:
+                self.result = passport_from_fields(payload.get('values', {}), self.station_id, self.unit)
         except ValueError as error:
             self.controller.messages.showerror("Паспорт газа", str(error))
             return
@@ -310,6 +483,10 @@ class DesktopController(QObject):
         self._compressor_algorithm_job = None
         self._algorithm_events.progress.connect(self._algorithm_progress)
         self._algorithm_events.completed.connect(self._finish_compressor_algorithm)
+        self._snapshot_events = PreviewEvents(self)
+        self._snapshot_events.completed.connect(self._finish_snapshot_update)
+        self._snapshot_job = None
+        self._degradation_revision = 0
         self.dialog, self.period_request = None, None
         self.messages, self.files = Messages(window), FileDialogs(window)
         replacements = {"filedialog": self.files, "messagebox": self.messages,
@@ -359,8 +536,6 @@ class DesktopController(QObject):
         self.tariff_entries = [Control(self.changed) for _ in range(3)]
         self.chart_tabs = Selection(self)
         self.tab_frames = {key: key for key, _ in RESULT_TABS}
-        for variable in (self.gas_tariff_var, self.electricity_tariff_var, self.electricity_cost_var):
-            variable.trace_add("write", self._invalidate_results)
         self._update_input_controls()
         self.after(100, self._poll_output)
 
@@ -398,6 +573,20 @@ class DesktopController(QObject):
         if 'error' in result: raise result['error']
         return result['value']
 
+    def _ask_without_passport(self, details):
+        dialog = QMessageBox(QMessageBox.Icon.Warning, 'Паспорт газа отсутствует', details, parent=self.window)
+        proceed = dialog.addButton('Продолжить расчёт', QMessageBox.ButtonRole.AcceptRole)
+        settings = dialog.addButton('Паспорт газа', QMessageBox.ButtonRole.ActionRole)
+        cancel = dialog.addButton('Отмена', QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() is proceed:
+            return True
+        if dialog.clickedButton() is settings:
+            return False
+        return None
+
     def publish_state(self):
         self._dirty = False
         if self.ready and not self.closed:
@@ -418,7 +607,158 @@ class DesktopController(QObject):
             "tariffsDisabled": any(entry.attributes.get("state") == "disabled" for entry in self.tariff_entries),
             "running": self.calculation_running, "exporting": self.export_running,
             "hasResult": self.last_result is not None,
+            "pressureEvents": self._pressure_events_state(),
+            "vnaRegressionAvailable": self._vna_regression_available(),
+            "canEditTariffs": self._can_edit_tariffs(),
+            "canEditEconomicsThresholds": self._can_edit_economics_thresholds(),
         }
+
+    def _pressure_events_state(self):
+        chart = self.last_result.pressure_chart if self.last_result is not None else None
+        view = self.views.get("pressure", {})
+        probe = view.get("probe")
+        if chart is None or chart.periods is None or chart.periods.empty or probe is None:
+            return {"available": False, "count": 0, "marks": []}
+        events = getattr(chart, "period_events", ())
+        lower, upper = probe["x_min"], probe["x_max"]
+        left_edge = num2date(lower).replace(tzinfo=None)
+        marks = [
+            {"x": float((date2num(moment.to_datetime64()) - lower) / (upper - lower)),
+             "y": 1 - level, "text": label}
+            for moment, level, label in position_period_events(events, chart.periods, left_edge)
+        ]
+        return {"available": True, "count": len(events), "marks": marks}
+
+    def open_period_events(self):
+        if self.calculation_running or self.export_running or not self._pressure_events_state()["available"]:
+            return
+        self.dialog = PeriodEventsDialog(self)
+        self.dialog.refresh()
+
+    def _vna_regression_available(self):
+        summary = self.last_result.vna_regression_summary if self.last_result is not None else None
+        return summary is not None and not summary.empty
+
+    def open_vna_regressions(self):
+        if self.calculation_running or self.export_running or not self._vna_regression_available():
+            return
+        self.dialog = VNARegressionDialog(self)
+        self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
+
+    def _can_edit_tariffs(self):
+        snapshot = self.last_result
+        station = self.stations_by_name.get(self.station_var.get())
+        return (not (self.calculation_running or self.export_running) and
+                snapshot is not None and station is not None and station.id == snapshot.tariffs_station_id and
+                snapshot.station_tariffs is not None and snapshot.pressure_chart is not None and
+                snapshot.pressure_chart.rh_values is not None)
+
+    def open_tariffs(self):
+        if not self._can_edit_tariffs():
+            return
+        self.dialog = TariffsDialog(self)
+        self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
+
+    def _can_edit_economics_thresholds(self):
+        return (self._can_edit_tariffs() and bool(self.last_result.automatic_economics_thresholds) and
+                self.last_result.regression_date_column is not None)
+
+    def open_economics_thresholds(self):
+        if not self._can_edit_economics_thresholds():
+            return
+        self.dialog = EconomicsThresholdsDialog(self)
+        self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
+
+    def _start_vna_regressions(self, choices):
+        snapshot = self.last_result
+        if {n: choice for n, choice in choices.items() if choice.mode != "auto"} == snapshot.vna_regression_choices:
+            return
+        self._start_snapshot_update(lambda: snapshot.with_vna_regressions(choices), "Пересчёт регрессий ВНА")
+
+    def _apply_degradation_filter(self, payload):
+        snapshot = self.last_result
+        if (snapshot is None or self.calculation_running or self.export_running or
+                payload.get("revision") != self.views.get("delta", {}).get("revision")):
+            return
+        period, metric = payload.get("period"), payload.get("metric")
+        bounds = None if payload.get("reset") is True else (payload.get("lower"), payload.get("upper"))
+        self._start_snapshot_update(
+            lambda: snapshot.with_degradation_filter(period, metric, bounds), "Пересчёт после фильтрации")
+
+    def _start_snapshot_update(self, operation, title):
+        snapshot = self.last_result
+        self.calculation_running = True
+        self._snapshot_job = snapshot
+        self.progress.start(10)
+        self.status_label.configure(text=f"{title}…")
+        self._update_input_controls()
+
+        def calculate():
+            result = {"snapshot": snapshot, "title": title}
+            try:
+                result["updated"] = operation()
+            except Exception as error:
+                result.update(error=str(error), traceback=traceback.format_exc())
+            try:
+                self._snapshot_events.completed.emit(result)
+            except RuntimeError:
+                pass  # The window may close during the calculation.
+
+        threading.Thread(target=calculate, daemon=True).start()
+
+    @Slot(object)
+    def _finish_snapshot_update(self, result):
+        if self.closed or result["snapshot"] is not self._snapshot_job:
+            return
+        self._snapshot_job = None
+        self.calculation_running = False
+        self.progress.stop()
+        self.status_label.configure(text="Завершён")
+        self._update_input_controls()
+        if result["snapshot"] is not self.last_result:
+            return
+        if "error" in result:
+            self._append_log(result["traceback"])
+            self.messages.showerror(result.get("title", "Пересчёт регрессий ВНА"), result["error"])
+            return
+        updated = result["updated"]
+        if updated.station_tariffs != result["snapshot"].station_tariffs:
+            self._finish_tariff_update(updated)
+            return
+        self.last_result = updated
+        self._show_table("economics", dict(updated.sections)["Экономика"])
+        if updated.local_economics_thresholds != result["snapshot"].local_economics_thresholds:
+            self.status_label.configure(text="Экономика пересчитана")
+            self._append_log("Экономика пересчитана по местным порогам.\n")
+            return
+        self._show_table("delta", updated.pressure_chart.degradation_deltas)
+        if updated.pressure_chart.rh_results is not result["snapshot"].pressure_chart.rh_results:
+            chart = updated.pressure_chart
+            figure = (workflow.plot_selected_windows(chart.rh_values, chart.rh_results, show=False)
+                      if chart.rh_results else None)
+            if figure is None:
+                old = self.figures.pop("rh", None)
+                if old is not None:
+                    workflow.plt.close(old)
+                self.set_view("rh", {"type": "table", "columns": ["РХ"],
+                                     "rows": [["Недостаточно пригодных окон"]]})
+            else:
+                self._show_figure("rh", figure)
+        self._append_log("\nПересчитаны регрессии деградации и экономики.\n" +
+                         updated.vna_regression_summary.to_string(index=False) + "\n")
+
+    def _finish_tariff_update(self, updated):
+        try:
+            self.station_repository.save_tariffs(updated.tariffs_station_id, updated.station_tariffs)
+        except (ValueError, OSError) as error:
+            self._append_log(f"Новые тарифы не сохранены: {error}\n")
+            self.messages.showerror("Тарифы не обновлены", str(error))
+            return
+        self.last_result = updated
+        self._set_tariff_fields(updated.station_tariffs)
+        self._show_table("economics", dict(updated.sections)["Экономика"])
+        self.status_label.configure(text="Экономика пересчитана")
+        self._append_log("Экономика пересчитана. Тарифы сохранены для ТЭЦ текущего расчёта.\n")
 
     def after(self, milliseconds, callback):
         timer = QTimer(self)
@@ -450,8 +790,9 @@ class DesktopController(QObject):
             self.log_changed.emit(json.dumps({"replace": ""}))
 
     def _clear_charts(self):
-        if self._compressor_algorithm_job is not None:
+        if self._compressor_algorithm_job is not None or self._snapshot_job is not None:
             self._compressor_algorithm_job = None
+            self._snapshot_job = None
             self.calculation_running = False
             self.progress.stop()
             self._update_input_controls()
@@ -491,7 +832,14 @@ class DesktopController(QObject):
             for row in table.itertuples(index=False, name=None)]}
 
     def _show_table(self, key, table):
-        self.set_view(key, {"type": "table", **self._table(table, key)})
+        formatted = self._table(table, key)
+        if key == "delta" and self.last_result is not None:
+            self._degradation_revision += 1
+            self.set_view(key, {"type": "degradation", "table": formatted,
+                                "revision": self._degradation_revision,
+                                "plot": degradation_preview(self.last_result)})
+        else:
+            self.set_view(key, {"type": "table", **formatted})
 
     def _show_top10_tables(self, results):
         self._top10_results = results
@@ -753,6 +1101,21 @@ class DesktopController(QObject):
         if name == 'compressorAlgorithm':
             self.select_compressor_algorithm(payload.get('algorithm'))
             return
+        if name == "periodEvents":
+            self.open_period_events()
+            return
+        if name == "vnaRegressions":
+            self.open_vna_regressions()
+            return
+        if name == "degradationFilter":
+            self._apply_degradation_filter(payload)
+            return
+        if name == "editTariffs":
+            self.open_tariffs()
+            return
+        if name == "editEconomicsThresholds":
+            self.open_economics_thresholds()
+            return
         actions = {"file": self.choose_file, "raw": self.choose_raw_file,
                    "bookMapping": self.review_book_mapping,
                    "gasPassport": self.review_gas_passport,
@@ -778,8 +1141,9 @@ class DesktopController(QObject):
                       "unit": (self.unit_var, self._on_unit_changed),
                       "mode": (self.calculation_mode, self._on_mode_changed),
                       "sheet": (self.selected_raw_sheet, self._on_raw_sheet_changed),
-                      "gas": (self.gas_tariff_var, None), "electricity": (self.electricity_tariff_var, None),
-                      "cost": (self.electricity_cost_var, None)}
+                      "gas": (self.gas_tariff_var, self._invalidate_results),
+                      "electricity": (self.electricity_tariff_var, self._invalidate_results),
+                      "cost": (self.electricity_cost_var, self._invalidate_results)}
             if key in fields:
                 variable, callback = fields[key]
                 variable.set(value)
@@ -868,6 +1232,8 @@ class DesktopController(QObject):
                 station_id=station_id, unit=unit, repository=self.station_repository,
                 log=lambda text: self.output_queue.put(('log', text)))
             result['warnings'] = response.get('warnings', [])
+        except DateValidationError as error:
+            result['error'] = str(error)
         except Exception as error:
             result.update(error=str(error), traceback=traceback.format_exc())
         finally:

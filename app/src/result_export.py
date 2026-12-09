@@ -13,11 +13,13 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import column_index_from_string, get_column_letter
 
 from data_assembly import AssembledData
 from data_loader import _find_header_row
+from excel_chart_shapes import save_workbook_with_chart_shapes
 from pressure_chart import PressureChartData, write_pressure_sheet
+from time_axis import normalize_half_hour_dates
 
 
 @dataclass
@@ -41,7 +43,7 @@ class DataSheetValues:
         from openpyxl.utils import column_index_from_string
         frame=self.values.iloc[self.header_row+1:].copy().astype(object)
         frame.columns=[get_column_letter(i+1) for i in range(len(frame.columns))]
-        dates=pd.to_datetime(frame[date_column],errors='coerce').dt.round('min')
+        dates=normalize_half_hour_dates(pd.to_datetime(frame[date_column],errors='coerce'))
         selected=frame.loc[dates.notna()].copy();positions=selected.index
         selected.index=pd.DatetimeIndex(dates.loc[dates.notna()])
         headers={get_column_letter(i+1):None if pd.isna(value) else str(value)
@@ -301,7 +303,16 @@ def save_result_workbook(
         _write_tables_sheet(book, sections)
         write_pressure_sheet(book, *layout, pressure_chart)
         from correction_sheet import write_correction_sheet
-        write_correction_sheet(book, correction_sheet, gas_passport, correction_profile)
+        from workbook_gas import WorkbookGas, write_workbook_gas
+        fallback = isinstance(gas_passport, WorkbookGas)
+        write_correction_sheet(book, correction_sheet, None if fallback else gas_passport, correction_profile)
+        if fallback:
+            if isinstance(data, AssembledData):
+                dates = data.values.index
+            else:
+                date_column = next(row['column'] for row in book_profile['columns'] if row['role'] == 'date')
+                dates = data.values.iloc[data.header_row + 1:, column_index_from_string(date_column) - 1]
+            write_workbook_gas(book, gas_passport, dates)
         if book_profile is not None:
             import json
             from workbook_profile import PROFILE_SHEET, MARKER
@@ -312,7 +323,7 @@ def save_result_workbook(
             profile_sheet.sheet_state='hidden'
         with tempfile.NamedTemporaryFile(prefix=".gtu_result_", suffix=".xlsx", dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
-        book.save(temporary)
+        save_workbook_with_chart_shapes(book, temporary)
         os.replace(temporary, path)
     finally:
         for sheet in book.worksheets:

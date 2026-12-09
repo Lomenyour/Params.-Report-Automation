@@ -6,6 +6,10 @@
   const layer = byId('dialog-layer');
   const keys = ['pressure', 'vna', 'boundary', 'top10', 'delta', 'rh', 'economics'];
   const titles = {pressure:'Перепады давления', vna:'ВНА', boundary:'Параметры на границах периодов', top10:'ТОП-10 ВНА', delta:'Деградация', rh:'Расходная характеристика', economics:'Экономика'};
+  const economicsActions = [
+    ['editEconomicsThresholds', 'Изменить местные пороги', 'canEditEconomicsThresholds'],
+    ['editTariffs', 'Изменить тарифы', 'canEditTariffs'],
+  ];
   const icons = {
     activity:'<path d="M2 12h4l3-8 6 16 3-8h4"/>',
     'file-sheet':'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M12 13v8"/>',
@@ -25,8 +29,39 @@
     });
   }
   const views = {}, zoom = {}, scrolls = {};
+  let degradationMode = 'graphs', degradationEditor = null;
+  const degradationSelection = {};
   let backend = null, model = null, selected = 'pressure', dialogPayload = null;
   let pressureProbeX = null;
+
+  function paintPeriodEvents() {
+    const state = model?.pressureEvents;
+    const button = panel.querySelector('[data-action="periodEvents"]');
+    if (button) {
+      button.textContent = `+ Событие (${state?.count || 0})`;
+      button.disabled = !state?.available || model.running || model.exporting;
+    }
+    const overlay = panel.querySelector('.gtu-period-event-overlay');
+    if (!overlay) return;
+    overlay.replaceChildren(...(state?.marks || []).map(item => {
+      const label = element('span', 'gtu-period-event-mark', item.text);
+      label.style.left = `${item.x*100}%`;
+      label.style.top = `${item.y*100}%`;
+      return label;
+    }));
+  }
+
+  function paintRegressionAction() {
+    const button = panel.querySelector('[data-action="vnaRegressions"]');
+    if (button) button.disabled = !model?.vnaRegressionAvailable || model.running || model.exporting;
+  }
+
+  function paintEconomicsActions() {
+    for (const [action, , enabled] of economicsActions) {
+      const button = panel.querySelector(`[data-action="${action}"]`);
+      if (button) button.disabled = !model?.[enabled];
+    }
+  }
 
   function initializePressureProbe(stage, readoutHost, probe) {
     if (!probe?.points?.length) return;
@@ -44,7 +79,8 @@
     area.setAttribute('aria-valuemin', '0');
     area.setAttribute('aria-valuemax', String(points.length-1));
     area.title = 'Щелчок или перетаскивание — выбрать дату; ←/→ — соседняя запись';
-    area.append(line); stage.append(area); readoutHost.append(readout);
+    area.append(line, element('div', 'gtu-period-event-overlay')); stage.append(area); readoutHost.append(readout);
+    paintPeriodEvents();
     const format = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:3});
     const number = (value, unit) => Number.isFinite(value) ? `${format.format(value)} ${unit}` : 'нет данных';
     let index = 0, dragging = null;
@@ -68,7 +104,7 @@
       const [x, date, power, vna] = points[index];
       pressureProbeX = x;
       line.style.left = `${100*(x-probe.x_min)/(probe.x_max-probe.x_min)}%`;
-      readout.textContent = `Дата: ${date} · N: ${number(power, 'МВт')} · ВНА: ${number(vna, '%')}`;
+      readout.textContent = `Дата: ${date} · N: ${number(power, 'МВт')} · ВНА: ${number(vna, probe.vna_unit || '%')}`;
       readout.dataset.index = String(index);
       area.setAttribute('aria-valuenow', String(index));
       area.setAttribute('aria-valuetext', readout.textContent);
@@ -254,6 +290,7 @@
     const title = element('div');
     title.append(element('h3', '', titles[selected]));
     heading.append(title);
+    degradationEditor = null;
     const viewport = element('div', 'gtu-view-viewport');
     viewport.dataset.scrollKey = selected === 'top10' ? `top10:${data.algorithm || 1}:${data.mode || 'table'}` : selected;
     panel.replaceChildren(heading, viewport);
@@ -343,6 +380,35 @@
       viewport._resizeFigure = () => resizePlots.forEach(resize => resize());
       (data.messages || []).forEach(item => viewport.append(element('p','gtu-caption gtu-compressor-message',`Период ${item.period}: ${item.text}`)));
       if (!data.tables.length && !data.messages?.length) viewport.append(element('p','gtu-caption','Нет подходящих пар ТОП-10 ВНА.'));
+    } else if (data.type === 'degradation') {
+      const tabs = element('div', 'gtu-top10-tabs'); tabs.setAttribute('role','tablist');
+      tabs.setAttribute('aria-label','Представление деградации');
+      for (const [mode,label] of [['graphs','График'],['table','Таблица']]) {
+        const tab=element('button','gtu-action',label); tab.type='button';
+        tab.id=`degradation-${mode}`; tab.setAttribute('role','tab');
+        tab.setAttribute('aria-selected',String(degradationMode===mode));
+        tab.setAttribute('aria-controls','degradation-content');
+        tab.onclick=()=> { degradationMode=mode; renderView(false); byId(tab.id)?.focus(); };
+        tabs.append(tab);
+      }
+      tabs.onkeydown = event => {
+        if (event.key==='ArrowLeft' || event.key==='ArrowRight') {
+          event.preventDefault();
+          byId(`degradation-${degradationMode==='graphs' ? 'table' : 'graphs'}`)?.click();
+        }
+      };
+      heading.append(tabs);
+      viewport.id='degradation-content'; viewport.setAttribute('role','tabpanel');
+      viewport.setAttribute('aria-labelledby',`degradation-${degradationMode}`);
+      if (degradationMode==='table') {
+        viewport.append(makeTable(data.table), element('p','gtu-caption','— · недостаточно данных для показателя'));
+      } else if (data.plot) {
+        degradationEditor=GtuDegradation.mount(viewport,data.plot,{
+          send, revision:data.revision, selection:degradationSelection,
+          busy:Boolean(model?.running || model?.exporting),
+        });
+        viewport.querySelectorAll('select').forEach(select => GtuChoiceField.enhanceSelect(select,{root}));
+      } else viewport.append(element('p','gtu-caption','Нет точек в выбранных режимах ВНА.'));
     } else if (data.type === 'figure') {
       const hasProbe = selected === 'pressure' && data.probe;
       if (hasProbe) heading.classList.add('gtu-pressure-head');
@@ -352,6 +418,19 @@
       reset.type = 'button'; reset.setAttribute('aria-label', 'Вернуть масштаб по ширине');
       const label = element('span', 'gtu-caption');
       controls.append(label, reset); heading.append(controls);
+      if (selected === 'pressure') {
+        const events = element('button', 'gtu-action', '+ Событие (0)');
+        events.type = 'button';
+        events.dataset.action = 'periodEvents';
+        controls.prepend(events);
+        paintPeriodEvents();
+      } else if (selected === 'vna') {
+        const settings = element('button', 'gtu-action', 'ВНА для регрессий');
+        settings.type = 'button';
+        settings.dataset.action = 'vnaRegressions';
+        controls.prepend(settings);
+        paintRegressionAction();
+      }
       const stage = element('div', 'gtu-figure-stage');
       const image = element('img', 'gtu-figure');
       image.alt = titles[selected]; image.draggable = false;
@@ -375,6 +454,17 @@
       image.src = data.src;
       viewport._resizeFigure = resize;
     } else if (data.type === 'table') {
+      if (selected === 'economics') {
+        const actions = element('div', 'gtu-row');
+        for (const [action, label] of economicsActions) {
+          const button = element('button', 'gtu-action', label);
+          button.type = 'button';
+          button.dataset.action = action;
+          actions.append(button);
+        }
+        heading.append(actions);
+        paintEconomicsActions();
+      }
       title.append(element('p', '', `${data.rows.length} строк`));
       viewport.append(makeTable(data));
     } else {
@@ -399,6 +489,7 @@
   }
   function applyState(next) {
     model = next;
+    degradationEditor?.setBusy(Boolean(model.running || model.exporting));
     root.querySelectorAll('[data-compressor-pair]').forEach(node => { node.disabled = Boolean(model.running || model.exporting); });
     root.querySelectorAll('[data-compressor-algorithm]').forEach(node=>{node.disabled=Boolean(model.running || model.exporting);});
     root.querySelectorAll('[data-control]').forEach(node => {
@@ -427,34 +518,171 @@
     byId('journal-status').textContent = model.running ? 'Выполняется' : model.exporting ? 'Экспорт' : model.hasResult ? 'Завершён' : 'Ожидание данных';
     byId('workspace-title').textContent = model.file && model.station ? `${model.station}${model.unit ? ` · ${model.unit}` : ''}` : 'Рабочее пространство';
     byId('workspace-subtitle').textContent = model.filename || 'Графики, таблицы и отчёты';
-    if (selected !== model.tab) { rememberScroll(); selected = model.tab; renderView(false); }
+    if (selected !== model.tab) {
+      rememberScroll(); selected = model.tab;
+      if (selected==='delta') degradationMode='graphs';
+      renderView(false);
+    }
     else if (!views[selected]) emptyState();
+    paintPeriodEvents();
+    paintRegressionAction();
+    paintEconomicsActions();
     GtuChoiceField.sync(root);
   }
   function closeDialogLocally() {
+    const opener = {periodEvents:'periodEvents', vnaRegressions:'vnaRegressions', tariffs:'editTariffs',
+                    economicsThresholds:'editEconomicsThresholds'}[dialogPayload?.kind];
     GtuChoiceField.close();
     layer.hidden = true; layer.replaceChildren(); layer.classList.remove('periods');
     root.querySelector('.gtu-settings').inert = false;
     root.querySelector('main').inert = false;
     dialogPayload = null;
+    if (opener) panel.querySelector(`[data-action="${opener}"]`)?.focus();
   }
+
+  function dialogField(title, control) {
+    const label = element('label', '', title);
+    label.append(control);
+    return label;
+  }
+
+  function periodEventForm(payload, body) {
+    const form = element('form', 'gtu-period-event-form');
+    const template = element('select', 'gtu-field');
+    const custom = element('input', 'gtu-field');
+    const slot = element('select', 'gtu-field');
+    template.setAttribute('aria-label', 'Событие');
+    slot.setAttribute('aria-label', 'Положение на диаграмме');
+    payload.presets.forEach(text => template.add(new Option(text, text)));
+    template.add(new Option('Свой текст', ''));
+    payload.slots.forEach(item => slot.add(new Option(item.text, item.key)));
+    const customField = dialogField('Текст события', custom);
+    customField.hidden = true;
+    custom.required = true;
+    custom.disabled = true;
+    template.onchange = () => {
+      customField.hidden = Boolean(template.value);
+      custom.disabled = customField.hidden;
+      if (!custom.disabled) custom.focus();
+    };
+    const add = element('button', 'gtu-action gtu-primary', 'Добавить');
+    add.type = 'submit';
+    form.append(dialogField('Событие', template), customField, dialogField('Положение на диаграмме', slot), add);
+    form.onsubmit = event => {
+      event.preventDefault();
+      const text = (template.value || custom.value).trim();
+      if (!text) { custom.focus(); return; }
+      send('dialog', {action:'add', slot:Number(slot.value), text});
+    };
+    const list = element('ul', 'gtu-period-event-list');
+    payload.events.forEach((event, index) => {
+      const item = element('li');
+      const detail = element('div');
+      detail.append(element('strong', '', event.text), element('small', 'gtu-caption', event.place));
+      const remove = element('button', 'gtu-action', 'Удалить');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `Удалить событие «${event.text}»`);
+      remove.onclick = () => send('dialog', {action:'remove', index});
+      item.append(detail, remove);
+      list.append(item);
+    });
+    body.append(form, element('h4', '', `Добавленные события (${payload.events.length})`),
+      payload.events.length ? list : element('p', 'gtu-caption', 'Событий пока нет.'));
+    return () => form.requestSubmit();
+  }
+
+  function regressionFields(body, periods, unit) {
+    return periods.map(({number, dates, choice, summary}) => {
+      const section = element('section', 'gtu-vna-regression-period');
+      const heading = element('h4', '', `Период ${number}`);
+      const mode = element('select', 'gtu-field');
+      [['Как сейчас','auto'], ['От максимума','max'], ['Вручную','manual']]
+        .forEach(([text, value]) => mode.add(new Option(text, value)));
+      mode.value = ['range','above'].includes(choice.mode) ? 'manual' : choice.mode;
+      mode.setAttribute('aria-label', `Режим отбора ВНА, период ${number}`);
+
+      const method = element('select', 'gtu-field');
+      method.add(new Option('Интервал', 'range'));
+      method.add(new Option('Строго больше', 'above'));
+      method.value = choice.mode === 'above' ? 'above' : 'range';
+      method.setAttribute('aria-label', `Условие отбора ВНА, период ${number}`);
+      const lower = element('input', 'gtu-field');
+      const upper = element('input', 'gtu-field');
+      for (const input of [lower, upper]) input.inputMode = 'decimal';
+      lower.value = choice.lower ?? '';
+      upper.value = choice.mode === 'range' ? choice.upper : '';
+      const manual = element('div', 'gtu-vna-manual');
+      const top = dialogField(`Верхняя граница, ${unit}`, upper);
+      manual.append(dialogField('Условие', method), dialogField(`Нижняя граница, ${unit}`, lower), top);
+      function updateFields() {
+        manual.hidden = mode.value !== 'manual';
+        top.hidden = method.value === 'above';
+      }
+      mode.addEventListener('change', updateFields);
+      method.addEventListener('change', updateFields);
+      updateFields();
+
+      const counts = ['Точек Nприв', 'Точек bприв', 'Точек КПД ГТУ'].map(key => summary[key]);
+      const economy = ['Точек Nприв (экономика)', 'Точек bприв (экономика)'].map(key => summary[key]);
+      const interval = key => summary[key].replace(/ \(\d+\)$/, '');
+      section.append(heading, element('small', 'gtu-caption', dates), dialogField('Режим отбора', mode), manual,
+        element('p', 'gtu-caption', `Деградация · ${interval('ВНА для деградации')} · точек N ${counts[0]}, b ${counts[1]}, КПД ${counts[2]}`),
+        element('p', 'gtu-caption', `Экономика · ${interval('ВНА для экономики')} · точек N ${economy[0]}, b ${economy[1]}`));
+      body.append(section);
+      return () => ({period:number, mode:mode.value === 'manual' ? method.value : mode.value,
+                     lower:lower.value, upper:upper.value});
+    });
+  }
+
+  function economicsThresholdFields(body, periods, unit) {
+    const localized = value => String(value ?? '').replace('.', ',');
+    body.append(element('p', 'gtu-caption', 'Пустое поле использует автоматический порог для суммирования потерь.'));
+    return periods.map(({number, dates, automatic, manual}) => {
+      const section = element('section', 'gtu-economics-threshold-period');
+      section.append(element('h4', '', `Период ${number}`), element('small', 'gtu-caption', dates));
+      const fields = element('div', 'gtu-economics-threshold-fields');
+      const inputs = {};
+      for (const [key, title] of [['power', 'Nприв, МВт'], ['vna', `ВНА, ${unit}`]]) {
+        const label = element('label', '', title);
+        const input = element('input', 'gtu-field');
+        input.inputMode = 'decimal';
+        input.value = localized(manual[key]);
+        input.placeholder = 'Авто';
+        input.setAttribute('aria-label', `Порог ${title}, период ${number}`);
+        input.dataset.threshold = key;
+        label.append(input, element('small', 'gtu-caption',
+          automatic[key] === null ? 'Автопорог недоступен' : `Авто · ${localized(automatic[key])}`));
+        inputs[key] = input;
+        fields.append(label);
+      }
+      section.append(fields);
+      body.append(section);
+      return () => ({period:number, power:inputs.power.value, vna:inputs.vna.value});
+    });
+  }
+
   function showDialog(payload) {
     GtuChoiceField.close();
     if (!payload) { closeDialogLocally(); return; }
     dialogPayload = payload;
     const periods = payload.kind === 'periods';
-    layer.classList.toggle('periods', periods);
+    const periodEvents = payload.kind === 'periodEvents';
+    const vnaRegressions = payload.kind === 'vnaRegressions';
+    const tariffs = payload.kind === 'tariffs';
+    const economicsThresholds = payload.kind === 'economicsThresholds';
+    const floating = periods || vnaRegressions;
+    layer.classList.toggle('periods', floating);
     root.querySelector('.gtu-settings').inert = !periods;
-    root.querySelector('main').inert = !periods;
+    root.querySelector('main').inert = !floating;
     const dialog = element('section', 'gtu-dialog');
     dialog.dataset.kind = payload.kind;
-    dialog.role = 'dialog'; dialog.setAttribute('aria-modal', String(!periods));
+    dialog.role = 'dialog'; dialog.setAttribute('aria-modal', String(!floating));
     dialog.setAttribute('aria-label', payload.title);
     const header = element('div', 'gtu-dialog-head');
     header.append(element('h3', '', payload.title));
-    if (periods) {
+    if (floating) {
       const collapse = element('button', 'gtu-action', 'Свернуть'); collapse.type = 'button';
-      collapse.onclick = () => { const collapsed = dialog.classList.toggle('collapsed'); collapse.textContent = collapsed ? 'Развернуть' : 'Свернуть'; };
+      collapse.onclick = () => { GtuChoiceField.close(); const collapsed = dialog.classList.toggle('collapsed'); collapse.textContent = collapsed ? 'Развернуть' : 'Свернуть'; };
       header.append(collapse);
       header.onpointerdown = event => {
         if (event.target.closest('button')) return;
@@ -471,20 +699,54 @@
     const description = element(gasPassport ? 'li' : 'p');
     description.textContent = periods ? 'Проверьте автоматическую разбивку. Одна строка — один период: дата начала; дата конца. График остаётся доступен.' : payload.kind === 'events' ? 'Каждая строка: дата; подпись события. Например: 01.05.2026; Замена ВЛО. Можно указать время.' : payload.kind === 'gasPassport' ? 'Значения относятся к указанным ТЭЦ и ГТ. Допустимы точка и запятая. Состав — молярные доли 0..1; пустые компоненты не сохраняются.' : 'Проверьте каналы, колонки листа «Данные» и коэффициенты перевода единиц. Колонку можно ввести вручную по букве.';
     const introduction = gasPassport ? element('ul', 'gtu-passport-notes gtu-caption') : body;
-    introduction.append(description);
+    if (!periodEvents && !vnaRegressions && !tariffs && !economicsThresholds) introduction.append(description);
     if (gasPassport) body.append(introduction);
     if (payload.note) introduction.append(element(gasPassport ? 'li' : 'p','gtu-caption',payload.note));
     if (payload.kind === 'corrections') {
       description.textContent = '63 коэффициента выбранной ГТ. Точка, запятая и запись 1,23E-5 допустимы. Можно вставить диапазон значений из Excel начиная с выбранного поля.';
     }
     let editor = null;
+    let addPeriodEvent = null;
+    let regressionValues = [];
+    let economicsThresholdValues = [];
+    let gasFallback = null;
+    const tariffInputs = [];
     const mappingInputs = [];
     const gasInputs = [];
     const gasEntries = [];
     const coefficientInputs = [];
     const bookInputs = [];
-    const bookRows=()=>bookInputs.map(item=>({column:item.data.column,role:payload.roles.find(role=>role.label===item.role.value)?.value||'',unit:item.unit.value,kind:({'Расчётный':'computed','Измеренный':'measured','Служебный':'service'})[item.kind.value],recipe:item.data.recipe}));
-    if (payload.kind === 'bookMapping') {
+    const bookRows=()=>bookInputs.map(item=>({
+      column:item.data.column,
+      role:item.roleId,
+      unit:item.unit.value,
+      kind:({'Расчётный':'computed','Измеренный':'measured','Служебный':'service'})[item.kind.value],
+      recipe:item.data.recipe,
+    }));
+    if (periodEvents) {
+      addPeriodEvent = periodEventForm(payload, body);
+    } else if (vnaRegressions) {
+      regressionValues = regressionFields(body, payload.periods, payload.vna_unit || '%');
+    } else if (economicsThresholds) {
+      economicsThresholdValues = economicsThresholdFields(body, payload.periods, payload.vna_unit);
+    } else if (tariffs) {
+      const fields = element('div', 'gtu-tariffs');
+      for (const [key, title, unit] of [
+        ['gas_rub_per_nm3', 'Газ', 'руб/нм³'],
+        ['electricity_rub_per_mwh', 'Электроэнергия', 'руб/МВт·ч'],
+        ['electricity_cost_rub_per_mwh', 'Себестоимость ЭЭ', 'руб/МВт·ч'],
+      ]) {
+        const row = element('div', 'gtu-tariff');
+        const label = element('label', '', title);
+        const input = element('input', 'gtu-field');
+        input.id = `tariff-${key}`; input.inputMode = 'decimal';
+        input.value = payload.values[key];
+        label.htmlFor = input.id; label.append(element('small', '', unit));
+        row.append(label, input); fields.append(row);
+        tariffInputs.push({key, input});
+      }
+      body.append(fields);
+    } else if (payload.kind === 'bookMapping') {
       description.textContent='Проверьте сохранённый маппинг ТЭЦ/ГТ. Измеренные столбцы принимают данные датчиков, расчётные вычисляются по формулам, служебные содержат дату и наработку.';
       const toolbar=element('div','gtu-book-toolbar'), formulasButton=element('button','gtu-action','Показать расчётные формулы');
       formulasButton.type='button';formulasButton.dataset.bookFormulas='';formulasButton.setAttribute('aria-expanded','false');
@@ -494,27 +756,49 @@
       const table=element('table','gtu-mapping-table gtu-book-table'), head=table.createTHead().insertRow();
       ['Колонка книги','Параметр','Единицы','Тип'].forEach(title=>head.append(element('th','',title)));
       const tbody=table.createTBody();
+      const roleLabels = new Map(payload.roles.map(({value, label}) => [value, label]));
+      const roleIds = new Map(payload.roles.map(({value, label}) => [label, value]));
+      const auxiliaryLabel = roleLabels.get('');
       payload.rows.forEach(data=>{
         const row=tbody.insertRow();row.insertCell().textContent=`${data.column} — ${data.header || 'Без заголовка'}`;
-        const selectedRole=payload.roles.find(role=>role.value===data.role)?.label || payload.roles[0].label;
-        const role=GtuChoiceField.create({root,choices:payload.roles.map(role=>role.label),value:selectedRole,label:`Параметр ${data.column}`});
+        const role = GtuChoiceField.create({
+          root, choices:[...roleIds.keys()], value:roleLabels.get(data.role) || auxiliaryLabel,
+          label:`Параметр ${data.column}`, searchable:true,
+        });
         const units=[...new Set(['',...(payload.unit_catalog||[]).map(unit=>unit.symbol),data.unit])];
         const unit=GtuChoiceField.create({root,choices:units,value:data.unit,label:`Единицы ${data.column}`,editable:true});
         const kinds={measured:'Измеренный',computed:'Расчётный',service:'Служебный'};
         const kind=GtuChoiceField.create({root,choices:Object.values(kinds),value:kinds[data.kind],label:`Тип ${data.column}`});
-        row.insertCell().append(role);
-        const showRole=()=>{role.input.title=role.input.value;};
-        role.input.onchange=()=>{
-          showRole();
-          const id=payload.roles.find(item=>item.label===role.input.value)?.value;
-          if(['date','hours_input'].includes(id))kind.input.value='Служебный';
-          else if(id?.startsWith('correction_')){kind.input.value='Расчётный';if(!unit.input.value)unit.input.value='о.е.';}
-          else if(kind.input.value==='Служебный')kind.input.value=data.variants?.length?'Расчётный':'Измеренный';
+        const conflict = element('output', 'gtu-caption gtu-book-role-conflict');
+        row.insertCell().append(role, conflict);
+        const item = {data, roleId:data.role, unit:unit.input, kind:kind.input};
+        role.input.onchange = () => {
+          const label = role.getValue();
+          let id = roleIds.get(label) || '';
+          if (id === item.roleId) return;
+          const owner = id && (payload.hidden_roles?.[id] ||
+            bookInputs.find(other => other.roleId === id)?.data.column);
+          conflict.textContent = '';
+          if (owner) {
+            role.setValue(auxiliaryLabel);
+            id = '';
+            conflict.textContent = `Роль «${label}» уже назначена колонке ${owner}. Эта колонка вспомогательная.`;
+          }
+          item.roleId = id;
+          role.input.title = role.getValue();
+          if (['date', 'hours_input'].includes(id)) {
+            kind.input.value = 'Служебный';
+          } else if (id.startsWith('correction_')) {
+            kind.input.value = 'Расчётный';
+            if (!unit.input.value) unit.input.value = 'о.е.';
+          } else if (kind.input.value === 'Служебный') {
+            kind.input.value = data.variants?.length ? 'Расчётный' : 'Измеренный';
+          }
         };
-        showRole();unit.input.title=data.unit;
+        role.input.title=role.getValue();unit.input.title=data.unit;
         const unitCell=row.insertCell();unitCell.append(unit);
         row.insertCell().append(kind);
-        bookInputs.push({data,role:role.input,unit:unit.input,kind:kind.input});
+        bookInputs.push(item);
       });
       body.append(table);
       const formulaPanel=element('div','gtu-book-formulas');formulaPanel.hidden=true;body.append(formulaPanel);
@@ -643,7 +927,9 @@
             if(offset)conversion.textContent=formula;
           }
           else if (sourceUnit.value && targetUnit.value) {
-            factor.setCustomValidity('Несовместимые или неизвестные единицы. Проверьте назначение и единицы.');
+            const column=target.value.split('—')[0].trim();
+            const location=`Канал «${data.source}»${column ? `, колонка ${column}` : ''}.`;
+            factor.setCustomValidity(`${location} Несовместимые или неизвестные единицы ${sourceUnit.value} → ${targetUnit.value}. Проверьте назначение и единицы.`);
             factor.title=factor.validationMessage;
           } else factor.title='При неизвестных единицах проверьте коэффициент вручную';
         };
@@ -661,6 +947,26 @@
       introduction.append(element('li','','Один паспорт без дат действует на весь диапазон. Для нескольких укажите сроки. Время окончания не включается.'));
       introduction.append(element('li','','C/H рассчитывается по молярному составу горючей части, включая H₂. CO₂, N₂, O₂ и He в него не входят.'));
       const container = element('div'); body.append(container);
+      if (payload.fallback) {
+        const mode = element('input'); mode.type='checkbox'; mode.checked=payload.fallback.enabled;
+        mode.dataset.workbookGas='';
+        const label = element('label','gtu-book-gas-mode');
+        label.append(mode, document.createTextNode('Паспорта нет — использовать данные из книги'));
+        body.prepend(label);
+        const fields = element('section','gtu-book-gas-fields');
+        fields.append(element('p','gtu-book-gas-summary',payload.fallback.summary));
+        const controls = payload.fallback.fields.map(([key,title])=>{
+          const input=element('input','gtu-field'); input.inputMode='decimal'; input.dataset.fallbackGasKey=key;
+          const value=payload.fallback.values[key]; input.value=value==null?'':String(value).replace('.',',');
+          if(key==='methane_percent' && payload.fallback.methane!=null) {
+            input.placeholder=`Из книги · ${String(Number((payload.fallback.methane*100).toPrecision(8))).replace('.',',')} %`;
+          }
+          fields.append(dialogField(title,input));
+          return [key,input];
+        });
+        body.append(fields);
+        gasFallback={mode,fields,controls};
+      }
       const addEntry = data => {
         const section = element('details','gtu-coefficient-group'); section.open = gasEntries.length === 0;
         const title = element('summary'); section.append(title);
@@ -710,6 +1016,14 @@
       };
       payload.entries.forEach(addEntry);
       const add=element('button','gtu-action','+ Добавить паспорт'); add.type='button'; add.onclick=()=>addEntry({fields:payload.empty_fields,valid_from:'',valid_until:''}); body.insertBefore(add,container);
+      if (gasFallback) {
+        gasFallback.mode.onchange=()=>{
+          const enabled=gasFallback.mode.checked;
+          introduction.hidden=container.hidden=add.hidden=enabled;
+          gasFallback.fields.hidden=!enabled;
+        };
+        gasFallback.mode.onchange();
+      }
     } else if (payload.kind === 'corrections') {
       const pasteStatus = element('p', 'gtu-caption'); pasteStatus.setAttribute('aria-live','polite');
       body.append(pasteStatus);
@@ -748,25 +1062,37 @@
     if (payload.kind === 'events') {
       const clear = element('button', 'gtu-action', 'Очистить'); clear.type = 'button'; clear.style.marginRight = 'auto'; clear.onclick = () => { editor.value = ''; editor.focus(); }; actions.append(clear);
     }
-    const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
+    const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : periodEvents || payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
     cancel.onclick = () => send('dialog', {action: periods ? 'auto' : 'cancel'});
-    const accept = element('button', 'gtu-action gtu-primary', periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
+    const accept = element('button', 'gtu-action gtu-primary', tariffs || economicsThresholds ? 'Пересчитать' : vnaRegressions ? 'Пересчитать регрессии' : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
     accept.onclick = () => { if (mappingInputs.some(({factor}) => !factor.reportValidity())) return;
+      if (vnaRegressions) { send('dialog', {action:'accept', choices:regressionValues.map(get => get())}); return; }
+      if (economicsThresholds) { send('dialog', {action:'accept', periods:economicsThresholdValues.map(get => get())}); return; }
       if(payload.kind==='gasPassport') {
+        if(gasFallback?.mode.checked) {
+          send('dialog',{action:'accept',withoutPassport:true,
+            fallbackValues:Object.fromEntries(gasFallback.controls.map(([key,input])=>[key,input.value]))});
+          return;
+        }
         const invalid=gasEntries.find(entry=>entry.chError);
         if(invalid){invalid.section.open=true;invalid.status.scrollIntoView({block:'center'});return;}
       }
-      const result={action: periods ? 'manual' : 'accept', text: editor?.value || '', rows: mappingInputs.map(({target, factor, sourceUnit, targetUnit, offset}) => ({target:target.value, factor:factor.value,source_unit:sourceUnit.value,target_unit:targetUnit.value,offset})), values:Object.fromEntries([...gasInputs,...coefficientInputs].map(({key, input}) => [key, input.value]))};
+      const result={action: periods ? 'manual' : 'accept', text: editor?.value || '', rows: mappingInputs.map(({target, factor, sourceUnit, targetUnit, offset}) => ({target:target.value, factor:factor.value,source_unit:sourceUnit.value,target_unit:targetUnit.value,offset})), values:Object.fromEntries([...gasInputs,...coefficientInputs,...tariffInputs].map(({key, input}) => [key, input.value]))};
       if(payload.kind==='bookMapping')result.rows=bookRows();
       if(payload.kind==='gasPassport') result.entries=gasEntries.map(item=>({valid_from:item.from.value,valid_until:item.until.value,values:Object.fromEntries(item.fields.map(({key,input})=>[key,input.value]))})); send('dialog',result); };
-    if(payload.kind==='bookCorrections')actions.append(cancel);else actions.append(cancel,accept);
+    if(periodEvents || payload.kind==='bookCorrections')actions.append(cancel);else actions.append(cancel,accept);
     dialog.append(header, body, actions); layer.replaceChildren(dialog); layer.hidden = false;
+    if (periodEvents || vnaRegressions) {
+      dialog.querySelectorAll('select').forEach(select => GtuChoiceField.enhanceSelect(select,{root}));
+    }
     requestAnimationFrame(() => (editor || dialog.querySelector('input') || (payload.kind==='bookCorrections'?cancel:accept)).focus());
     dialog.onkeydown = event => {
       if (event.key === 'Escape') { event.preventDefault(); cancel.click(); }
-      if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); accept.click(); }
-      if (!periods && event.key === 'Tab') {
-        const controls = [...dialog.querySelectorAll('input, textarea, button')];
+      if ((tariffs || economicsThresholds) && !event.ctrlKey && event.key === 'Enter' && event.target.matches('input')) { event.preventDefault(); accept.click(); }
+      if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); if (periodEvents) addPeriodEvent(); else accept.click(); }
+      if (!floating && event.key === 'Tab') {
+        const controls = [...dialog.querySelectorAll('input, textarea, select, button')]
+          .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
         const first = controls[0], last = controls[controls.length - 1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -803,7 +1129,12 @@
     backend.state_changed.connect(json => applyState(JSON.parse(json)));
     backend.view_changed.connect(json => {
       const event = JSON.parse(json);
-      if (event.clear) { pressureProbeX = null; Object.keys(views).forEach(key => delete views[key]); Object.keys(scrolls).forEach(key => delete scrolls[key]); renderView(false); }
+      if (event.clear) {
+        pressureProbeX=null; degradationMode='graphs'; degradationEditor=null;
+        delete degradationSelection.period; delete degradationSelection.metric;
+        Object.keys(views).forEach(key=>delete views[key]); Object.keys(scrolls).forEach(key=>delete scrolls[key]);
+        renderView(false);
+      }
       else { views[event.key] = event.view; zoom[event.key] = 1; if (event.key === selected) renderView(); }
     });
     backend.log_changed.connect(json => { const data = JSON.parse(json), log = byId('log'); if ('replace' in data) log.textContent = data.replace; else log.textContent += data.append; log.scrollTop = log.scrollHeight; });

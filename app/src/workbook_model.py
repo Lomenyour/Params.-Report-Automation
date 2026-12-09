@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import copy
 import hashlib
 import json
+import re
 
 from workbook_formulas import FormulaEvaluator, references
 
@@ -25,12 +26,14 @@ def select_recipes(recipes, targets):
 
 def calculation_scope(columns, recipes):
     """The adapter explicitly names outputs; unassigned formulas are dependencies only."""
-    targets=[row['column'] for row in columns if row.get('role') and row['kind']=='computed']
+    targets=[row['column'] for row in columns if row.get('role') and row['kind']=='computed'
+             and not row.get('empty_correction')]
     selected=select_recipes(recipes,targets)
     return {'targets':targets,'calculated':list(selected),
             'dependencies':[key for key in selected if key not in targets],
             'preserved':[row['column'] for row in columns
-                         if row['kind']=='computed' and row['column'] not in selected and row['column'] not in targets]}
+                         if row['kind']=='computed' and row['column'] not in selected and row['column'] not in targets
+                         and not row.get('empty_correction')]}
 
 
 def _digest(value):
@@ -100,7 +103,30 @@ class CalculationModel:
         return ordered
 
 
-def compile_model(columns, recipes, constants, record_origin=2):
+def _omit_empty_corrections(node, empty, constants, neutral=None):
+    if node[0] == 'data' and node[1] in empty:
+        column = node[1]
+    elif node[:2] == ['constant', 'Данные'] and 'Данные!'+node[2] not in constants:
+        column = re.match(r'^[A-Z]+', node[2])[0]
+    else:
+        column = None
+    if column in empty:
+        if neutral is None:
+            raise ValueError(f'В формуле нужна пустая поправка «{empty[column]}» ({column}). '
+                             'Укажите, как её исключить из этой формулы.')
+        return ['number', neutral]
+    kind = node[0]
+    if kind == 'binary':
+        neutral = {'*': 1., '/': 1., '+': 0., '-': 0.}.get(node[1])
+        return [*node[:2], *[_omit_empty_corrections(child, empty, constants, neutral) for child in node[2:]]]
+    if kind == 'unary':
+        return [*node[:2], _omit_empty_corrections(node[2], empty, constants, neutral if neutral == 0. else None)]
+    if kind in ('range', 'call'):
+        return [*node[:-1], [_omit_empty_corrections(child, empty, constants) for child in node[-1]]]
+    return node
+
+
+def compile_model(columns, recipes, constants, record_origin=2, *, skip_empty=False):
     """Return a neutral model plus adapter-only source maps for audit/export."""
     column_ids={}; parameters={}
     for row in columns:
@@ -109,6 +135,7 @@ def compile_model(columns, recipes, constants, record_origin=2):
         column_ids[row['column']]=identifier
         parameters[identifier]={'label':row['header'] or row['column'],'unit':row['unit'],'kind':row['kind']}
     source_ids={}; coefficients={}; compiled={}
+    empty={row['column']:row['header'] for row in columns if row.get('empty_correction')} if skip_empty else {}
     for column,recipe in sorted(recipes.items(),key=lambda pair:column_ids[pair[0]]):
         parameter=column_ids[column]
         def coefficient(source):
@@ -118,5 +145,8 @@ def compile_model(columns, recipes, constants, record_origin=2):
             if source in constants: coefficients[identifier]=constants[source]
             return identifier
         compiled[parameter]={key:copy.deepcopy(recipe[key]) for key in ('step','phase','gas_density_conversion') if key in recipe}
-        compiled[parameter]['node']=map_node(recipe['node'],lambda key:column_ids[key],coefficient)
+        node=recipe['node']
+        if empty and node is not None:
+            node=_omit_empty_corrections(node,empty,constants)
+        compiled[parameter]['node']=map_node(node,lambda key:column_ids[key],coefficient)
     return CalculationModel(parameters,compiled,coefficients,record_origin),column_ids,source_ids

@@ -5,6 +5,7 @@ import math
 
 import matplotlib.dates as mdates
 import pandas as pd
+from vna_units import vna_unit
 
 
 def _finite(value):
@@ -39,7 +40,7 @@ def attach_pressure_probe(figure, axis, values):
         ])
     # Stable sorting retains the first source record for duplicate dates.
     points.sort(key=lambda point: point[0])
-    figure._pressure_probe = (axis, points)
+    figure._pressure_probe = (axis, points, vna_unit(values))
 
 
 def pressure_probe_payload(figure):
@@ -47,7 +48,7 @@ def pressure_probe_payload(figure):
     probe = getattr(figure, "_pressure_probe", None)
     if probe is None or not probe[1]:
         return None
-    axis, points = probe
+    axis, points, unit = probe
     bounds = axis.get_position()
     lower, upper = axis.get_xlim()
     if not math.isfinite(lower) or not math.isfinite(upper) or upper <= lower:
@@ -55,4 +56,5 @@ def pressure_probe_payload(figure):
     return {
         "bounds": [bounds.x0, 1.0 - bounds.y1, bounds.width, bounds.height],
         "x_min": float(lower), "x_max": float(upper), "points": points,
+        "vna_unit": unit,
     }

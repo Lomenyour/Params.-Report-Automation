@@ -3,18 +3,21 @@ window.GtuChoiceField = (() => {
   let active = null, serial = 0;
   const enhanced = new WeakMap();
   function close() { if (active) active(); }
-  function create({root, choices, value = '', label, editable = false}) {
+  function create({root, choices, value = '', label, editable = false, searchable = false}) {
     const wrapper = document.createElement('div'); wrapper.className = 'gtu-choice';
     const input = document.createElement('input'); input.className = 'gtu-field';
-    input.value = value; input.readOnly = !editable; input.autocomplete = 'off';
+    input.value = value; input.readOnly = !(editable || searchable); input.autocomplete = 'off';
     input.setAttribute('aria-label', label); input.setAttribute('role', 'combobox');
     input.setAttribute('aria-haspopup', 'listbox'); input.setAttribute('aria-expanded', 'false');
-    input.setAttribute('aria-autocomplete', editable ? 'list' : 'none');
+    input.setAttribute('aria-autocomplete', editable || searchable ? 'list' : 'none');
     const button = document.createElement('button'); button.type = 'button'; button.tabIndex = -1;
     button.className = 'gtu-choice-toggle'; button.textContent = '⌄'; button.setAttribute('aria-label', `Открыть список: ${label}`);
     wrapper.append(input, button); wrapper.input = input;
+    let selectedValue = value;
     let popup = null, filtered = [], index = -1;
     const id = `gtu-options-${++serial}`; input.setAttribute('aria-controls', id);
+    wrapper.getValue = () => searchable ? selectedValue : input.value;
+    wrapper.setValue = next => { selectedValue = next; input.value = next; };
     function shutdown() {
       if (!popup) return;
       popup.remove(); popup = null; input.setAttribute('aria-expanded', 'false');
@@ -22,6 +25,10 @@ window.GtuChoiceField = (() => {
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('scroll', position, true); window.removeEventListener('resize', position);
       if (active === shutdown) active = null;
+      if (searchable) {
+        input.value = selectedValue;
+        if (document.activeElement === input) input.select();
+      }
     }
     function outside(event) { if (!wrapper.contains(event.target) && !popup?.contains(event.target)) shutdown(); }
     function position(event) {
@@ -49,7 +56,7 @@ window.GtuChoiceField = (() => {
     }
     function choose(i) {
       if (!filtered[i] || filtered[i].disabled) return;
-      input.value = filtered[i].value; shutdown(); input.focus();
+      wrapper.setValue(filtered[i].value); shutdown(); input.focus();
       input.dispatchEvent(new Event('change', {bubbles:true}));
     }
     function render(query) {
@@ -60,13 +67,18 @@ window.GtuChoiceField = (() => {
       filtered.forEach((item, i) => {
         const option = document.createElement('div'); option.role = 'option'; option.id = `${id}-${i}`;
         option.textContent = item.label; option.className = 'gtu-choice-option';
-        option.setAttribute('aria-selected', String(item.value === input.value));
+        option.setAttribute('aria-selected', String(item.value === wrapper.getValue()));
         option.setAttribute('aria-disabled', String(Boolean(item.disabled)));
         option.title = item.label;
         option.onpointerdown = event => { event.preventDefault(); choose(i); };
         option.onpointermove = () => highlight(i, false); popup.append(option);
       });
-      if (!filtered.length) { const empty = document.createElement('div'); empty.className='gtu-choice-empty'; empty.textContent=editable?'Нет совпадений. Можно ввести букву колонки.':'Нет доступных вариантов.'; popup.append(empty); }
+      if (!filtered.length) {
+        const empty = document.createElement('div'); empty.className='gtu-choice-empty';
+        empty.textContent = editable ? 'Нет совпадений. Можно ввести букву колонки.' :
+          searchable ? 'Нет совпадений.' : 'Нет доступных вариантов.';
+        popup.append(empty);
+      }
       position(); highlight(Math.max(0, filtered.findIndex(item => item.value === input.value)));
     }
     function open(query = '') {
@@ -80,19 +92,27 @@ window.GtuChoiceField = (() => {
       }
       render(query);
     }
-    input.onclick = () => { if (editable) {input.select();open();} else if(popup)shutdown();else open(); };
+    if (searchable) input.addEventListener('focus', () => input.select());
+    input.onclick = () => {
+      if (editable || searchable) {
+        if (editable || !popup) { input.select(); open(); }
+      } else if (popup) shutdown(); else open();
+    };
     input.oninput = () => open(input.value.trim());
     input.onblur = () => shutdown();
     button.onpointerdown = event => event.preventDefault();
     button.onclick = () => { input.focus(); if (popup) shutdown(); else open(); };
     input.onkeydown = event => {
+      if (searchable && (event.isComposing || (event.ctrlKey && event.key === 'Enter'))) return;
       if (event.key === 'Escape') { if (popup) { event.preventDefault(); event.stopPropagation(); shutdown(); } return; }
       if (event.key === 'Tab') { shutdown(); return; }
-      if (!popup && !editable && ['Enter',' '].includes(event.key)) {event.preventDefault();open();return;}
+      if (!popup && !editable && (event.key === 'Enter' || (!searchable && event.key === ' '))) {
+        event.preventDefault();open();return;
+      }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault(); if (!popup) open();
         else highlight(Math.max(0, Math.min(filtered.length-1, index+(event.key==='ArrowDown'?1:-1))));
-      } else if (popup && ['Home','End','Enter'].includes(event.key)) {
+      } else if (popup && (event.key === 'Enter' || (!searchable && ['Home', 'End'].includes(event.key)))) {
         event.preventDefault();
         if (event.key === 'Enter') choose(index);
         else highlight(event.key==='Home'?0:filtered.length-1);

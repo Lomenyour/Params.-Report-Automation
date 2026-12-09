@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from jinja2 import Environment, StrictUndefined
 from project_paths import OUTPUT_DIR
 from data_loader import RECORD_HOURS
 from periods import period_bounds, select_period_data
+from vna_units import vna_unit
 
 
 if getattr(sys, "frozen", False):
@@ -104,7 +106,7 @@ def _is_missing(value: Any) -> bool:
     return bool(result) if isinstance(result, (bool, np.bool_)) else False
 
 
-def _number(value: Any, decimals: int = 3) -> str:
+def _number(value: Any, decimals: int | None = 3) -> str:
     """Форматирует число для Word с запятой и без лишних нулей."""
 
     if _is_missing(value):
@@ -115,7 +117,8 @@ def _number(value: Any, decimals: int = 3) -> str:
         return str(value)
     if not math.isfinite(number):
         return "—"
-    text = f"{number:.{decimals}f}".rstrip("0").rstrip(".")
+    text = (str(number).removesuffix(".0") if decimals is None else
+            f"{number:.{decimals}f}".rstrip("0").rstrip("."))
     return text.replace(".", ",")
 
 
@@ -172,7 +175,11 @@ def _find_boundary(table: pd.DataFrame | None, period_number: int, marker: str):
     return None
 
 
-def _boundary_context(row: Any) -> dict[str, str]:
+def _vna_value(value: str, unit: str) -> dict[str, str]:
+    return {"vna_value": value, "vna_percent": value if unit == "%" else "—"}
+
+
+def _boundary_context(row: Any, unit: str = "%") -> dict[str, str]:
     return {
         "date": _date_value(_get(row, "дата")),
         "date_short": _date_value(_get(row, "дата"), short=True),
@@ -181,7 +188,7 @@ def _boundary_context(row: Any) -> dict[str, str]:
         "fso_pa": _number(_get(row, "ФСО"), 1),
         "fto_pa": _number(_get(row, "ФТО"), 1),
         "fgo_fto_pa": _number(_get(row, "ФГО+ФТО"), 1),
-        "vna_percent": _number(_get(row, "ВНА"), 1),
+        **_vna_value(_number(_get(row, "ВНА"), 1), unit),
         "n_priv_mw": _number(_get(row, "Nприв"), 3),
         "b_priv": _number(_get(row, "bприв"), 3),
         "power_n_mw": _number(_get(row, "N"), 3),
@@ -227,7 +234,7 @@ def _delta_context(row: Any) -> dict[str, Any]:
     }
 
 
-def _vna_top_context(table: Any) -> dict[str, Any]:
+def _vna_top_context(table: Any, unit: str = "%") -> dict[str, Any]:
     empty = {
         "rank": "—",
         "interval": "—",
@@ -239,12 +246,12 @@ def _vna_top_context(table: Any) -> dict[str, Any]:
         "delta_eta_pp": "—",
         "point_1": {
             "date": "—", "t_nk_c": "—", "p_nk_mbar": "—",
-            "vna_percent": "—", "t_kk_c": "—", "pi_k": "—",
+            **_vna_value("—", unit), "t_kk_c": "—", "pi_k": "—",
             "eta_percent": "—",
         },
         "point_2": {
             "date": "—", "t_nk_c": "—", "p_nk_mbar": "—",
-            "vna_percent": "—", "t_kk_c": "—", "pi_k": "—",
+            **_vna_value("—", unit), "t_kk_c": "—", "pi_k": "—",
             "eta_percent": "—",
         },
     }
@@ -279,7 +286,7 @@ def _vna_top_context(table: Any) -> dict[str, Any]:
             "date": dt("date_1"),
             "t_nk_c": num("t_1", 2),
             "p_nk_mbar": num("p_1", 2),
-            "vna_percent": num("vna_1", 2),
+            **_vna_value(num("vna_1", 2), unit),
             "t_kk_c": num("tkk_1", 2),
             "pi_k": num("pi_k_1", 3),
             "eta_percent": num("eta_1", 3),
@@ -288,7 +295,7 @@ def _vna_top_context(table: Any) -> dict[str, Any]:
             "date": dt("date_2"),
             "t_nk_c": num("t_2", 2),
             "p_nk_mbar": num("p_2", 2),
-            "vna_percent": num("vna_2", 2),
+            **_vna_value(num("vna_2", 2), unit),
             "t_kk_c": num("tkk_2", 2),
             "pi_k": num("pi_k_2", 3),
             "eta_percent": num("eta_2", 3),
@@ -348,6 +355,119 @@ def _station_context(record=None) -> dict[str, Any]:
     }
 
 
+def _period_delta_context(delta_table, number):
+    if delta_table is not None and not delta_table.empty:
+        matches = delta_table[delta_table["Период"].astype(str).eq(str(number))]
+        if not matches.empty:
+            return _delta_context(matches.iloc[0])
+    return _delta_context(None)
+
+
+def _weighted_deltas_context(delta_table):
+    weighted = (
+        delta_table.attrs.get("weighted_summary") if delta_table is not None else None
+    ) or {}
+    return {
+        "n_priv": _number(weighted.get("delta_n"), 3),
+        "n_priv_percent": _fixed_number(weighted.get("delta_n_percent")),
+        "b_priv": _number(weighted.get("delta_b"), 3),
+        "b_priv_percent": _fixed_number(weighted.get("delta_b_percent")),
+        "eta_gtu_pp": _number(weighted.get("delta_eta"), 3),
+        "eta_gtu_percent": _number(weighted.get("delta_eta_percent"), 3),
+    }
+
+
+def _economics_context(economics_result, nominal_power=None):
+    total_row = _economics_total(economics_result.get("table"))
+    annualized = economics_result.get("annualized") or {}
+    vna_threshold = economics_result.get("vna_threshold")
+    unit = economics_result.get("vna_unit", "%")
+    power_threshold = nominal_power
+    if economics_result.get('method') == 'period_thresholds_half_hour_v2':
+        power_threshold = economics_result.get('power_threshold')
+    if power_threshold is None:
+        power_threshold = economics_result.get("power_threshold")
+    economic_periods = [{
+        'number': int(row['Период']),
+        'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), None),
+        'vna_threshold': _number(row.get(f'Порог ВНА, {unit}'), None),
+        'vna_threshold_percent': _number(row.get('Порог ВНА, %'), None),
+        'underproduction_hours': _number(row.get('Учтено для недовыработки, ч'), 1),
+        'fuel_hours': _number(row.get('Учтено для перерасхода, ч'), 1),
+        'status': row.get('Статус расчёта', ''),
+    } for row in economics_result.get('periods', [])]
+    thresholds_description = '; '.join(
+        f'период {row["number"]}: Nприв ≥ {row["power_threshold_mw"]} МВт, '
+        f'ВНА ≥ {row["vna_threshold"]} {unit}' for row in economic_periods)
+    annual_hours = economics_result.get('annualization_hours') or {}
+    return {
+        'method': economics_result.get('method', 'legacy'),
+        'periods': economic_periods,
+        'thresholds_description': ('Пороги: ' + thresholds_description + '.') if thresholds_description else '',
+        'method_note': 'Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
+            'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.',
+        'annualization_hours': {
+            'underproduction': _number(annual_hours.get('underproduction'), 1),
+            'fuel': _number(annual_hours.get('fuel'), 1),
+        },
+        "power_threshold_mw": _number(power_threshold, None),
+        "vna_threshold": _number(vna_threshold, None),
+        "vna_threshold_percent": _number(vna_threshold if unit == "%" else None, None),
+        "vna_nominal_threshold_percent": _number(NOMINAL_VNA_PERCENT, 0),
+        "total": {
+            "underproduction_mwh": _number(_get(total_row, "Недовыработка, МВт·ч"), 3),
+            "underproduction_rub": _money(_get(total_row, "Недовыработка, руб")),
+            "fuel_overrun_nm3": _number(_get(total_row, "Перерасход, нм³"), 3),
+            "fuel_overrun_rub": _money(_get(total_row, "Перерасход, руб")),
+            "total_cost_rub": _money(_get(total_row, "Общие издержки, руб")),
+        },
+        "annualized": {
+            "fuel_overrun_nm3": _number(annualized.get("fuel_overrun_nm3"), 3),
+            "fuel_overrun_rub": _money(annualized.get("fuel_overrun_rub")),
+            "underproduction_mwh": _number(annualized.get("underproduction_mwh"), 3),
+            "underproduction_rub": _money(annualized.get("underproduction_rub")),
+            "total_cost_rub": _money(annualized.get("total_cost_rub")),
+        },
+    }
+
+
+def _nominal_hours_context(nominal_hours):
+    vna_records = nominal_hours.get("vna_records", 0)
+    return {
+        "nominal_power_hours": _number(nominal_hours.get("power_hours"), 1),
+        "nominal_power_records": int(nominal_hours.get("power_records", 0)),
+        "nominal_vna_hours": _number(nominal_hours.get("vna_hours"), 1),
+        "nominal_vna_records": int(vna_records) if vna_records is not None else "—",
+    }
+
+
+def _tariffs_context(gas_tariff, electricity_tariff, electricity_cost):
+    return {
+        "gas_rub_per_1000_nm3": _number(gas_tariff, 3),
+        "electricity_rub_per_mwh": _number(electricity_tariff, 2),
+        "electricity_cost_rub_per_mwh": _number(electricity_cost, 2),
+    }
+
+
+def update_economics_report(context, economics_result):
+    tariffs = _tariffs_context(economics_result["gas_price_rub_per_m3"],
+                               economics_result["electricity_price_rub_per_mwh"],
+                               economics_result["electricity_cost_rub_per_mwh"])
+    return {**context, "tariffs": {**context.get("tariffs", {}), **tariffs},
+            "economics": _economics_context(economics_result)}
+
+
+def update_regression_report(context, delta_table, economics_result, *, nominal_hours=None):
+    """Refresh the values derived from the accepted analytical selection."""
+    periods = [{**period, "deltas": _period_delta_context(delta_table, period["number"])}
+               for period in context.get("periods", ())]
+    updated = {**context, "periods": periods, "economics": _economics_context(economics_result),
+               "weighted_deltas": _weighted_deltas_context(delta_table)}
+    if nominal_hours is not None:
+        updated["summary"] = {**context.get("summary", {}), **_nominal_hours_context(nominal_hours)}
+    return updated
+
+
 def build_report_data(
     *,
     source_data: pd.DataFrame | None,
@@ -373,6 +493,7 @@ def build_report_data(
             source_data = select_period_data(source_data, manual_periods)
         rh_data = select_period_data(rh_data, manual_periods)
     periods: list[dict[str, Any]] = []
+    unit = vna_unit(rh_data)
     vna_results = vna_results or []
     vna_by_period = {}
     for position, table in enumerate(vna_results, start=1):
@@ -382,15 +503,10 @@ def build_report_data(
         except (TypeError, ValueError):
             period_number = position
         vna_by_period[period_number] = table
-    for index, period_row in enumerate(periods_df.itertuples(index=False), start=1):
+    for position, period_row in enumerate(periods_df.itertuples(index=False), start=1):
+        index = int(getattr(period_row, "period", position))
         start = _find_boundary(boundary_table, index, "нач")
         end = _find_boundary(boundary_table, index, "кон")
-        delta = None
-        if delta_table is not None and not delta_table.empty:
-            matches = delta_table[delta_table["Период"].astype(str).eq(str(index))]
-            if not matches.empty:
-                delta = matches.iloc[0]
-
         periods.append({
             "number": index,
             "ordinal_genitive": ORDINAL_GENITIVE.get(index, f"{index}-го"),
@@ -400,16 +516,16 @@ def build_report_data(
             "date_start": _date_value(getattr(period_row, "date_start", None)),
             "date_end": _date_value(getattr(period_row, "date_end", None)),
             "boundary": {
-                "start": _boundary_context(start),
-                "end": _boundary_context(end),
+                "start": _boundary_context(start, unit),
+                "end": _boundary_context(end, unit),
                 "delta": _pressure_delta_context(
                     boundary_table.attrs.get("pressure_deltas_pa", {}).get(index)
                     if boundary_table is not None else None
                 ),
             },
-            "deltas": _delta_context(delta),
+            "deltas": _period_delta_context(delta_table, index),
             "vna_top1": _vna_top_context(
-                vna_by_period.get(index)
+                vna_by_period.get(index), unit
             ),
         })
 
@@ -428,32 +544,10 @@ def build_report_data(
         # cannot represent hours of a disjoint manual selection in the report.
         input_total = len(source_data) * RECORD_HOURS if source_data is not None else None
         calculated_total = len(rh_data) * RECORD_HOURS
-    total_row = _economics_total(economics_result.get("table"))
-    annualized = economics_result.get("annualized") or {}
-    weighted = (
-        delta_table.attrs.get("weighted_summary") if delta_table is not None else None
-    ) or {}
-    vna_threshold = economics_result.get("vna_threshold")
-    power_threshold = nominal_hours.get("power_threshold")
-    if economics_result.get('method') == 'period_thresholds_half_hour_v2':
-        power_threshold = economics_result.get('power_threshold')
-    if power_threshold is None:
-        power_threshold = economics_result.get("power_threshold")
-    economic_periods = [{
-        'number': int(row['Период']),
-        'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), 1),
-        'vna_threshold_percent': _number(row.get('Порог ВНА, %'), 1),
-        'underproduction_hours': _number(row.get('Учтено для недовыработки, ч'), 1),
-        'fuel_hours': _number(row.get('Учтено для перерасхода, ч'), 1),
-        'status': row.get('Статус расчёта', ''),
-    } for row in economics_result.get('periods', [])]
-    thresholds_description = '; '.join(
-        f'период {row["number"]}: Nприв ≥ {row["power_threshold_mw"]} МВт, '
-        f'ВНА ≥ {row["vna_threshold_percent"]} %' for row in economic_periods)
-    annual_hours = economics_result.get('annualization_hours') or {}
 
     return {
         "schema_version": "1.1",
+        "vna_unit": unit,
         "station": _station_context(station),
         "turbine": dict(turbine or {"name": "", "number": "", "model": ""}),
         "source": {
@@ -468,56 +562,15 @@ def build_report_data(
             ]} if manual_periods else {}),
         },
         "period_count": len(periods),
-        "tariffs": {
-            "gas_rub_per_1000_nm3": _number(gas_tariff, 3),
-            "electricity_rub_per_mwh": _number(electricity_tariff, 2),
-            "electricity_cost_rub_per_mwh": _number(electricity_cost, 2),
-        },
+        "tariffs": _tariffs_context(gas_tariff, electricity_tariff, electricity_cost),
         "summary": {
             "total_operating_hours": _number(input_total, 1),
             "calculated_total_hours": _number(calculated_total, 1),
-            "nominal_power_hours": _number(nominal_hours.get("power_hours"), 1),
-            "nominal_power_records": int(nominal_hours.get("power_records", 0)),
-            "nominal_vna_hours": _number(nominal_hours.get("vna_hours"), 1),
-            "nominal_vna_records": int(nominal_hours.get("vna_records", 0)),
+            **_nominal_hours_context(nominal_hours),
         },
         "periods": periods,
-        "economics": {
-            'method': economics_result.get('method', 'legacy'),
-            'periods': economic_periods,
-            'thresholds_description': ('Пороги: ' + thresholds_description + '.') if thresholds_description else '',
-            'method_note': 'Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
-                'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.',
-            'annualization_hours': {
-                'underproduction': _number(annual_hours.get('underproduction'), 1),
-                'fuel': _number(annual_hours.get('fuel'), 1),
-            },
-            "power_threshold_mw": _number(power_threshold, 1),
-            "vna_threshold_percent": _number(vna_threshold, 1),
-            "vna_nominal_threshold_percent": _number(NOMINAL_VNA_PERCENT, 0),
-            "total": {
-                "underproduction_mwh": _number(_get(total_row, "Недовыработка, МВт·ч"), 3),
-                "underproduction_rub": _money(_get(total_row, "Недовыработка, руб")),
-                "fuel_overrun_nm3": _number(_get(total_row, "Перерасход, нм³"), 3),
-                "fuel_overrun_rub": _money(_get(total_row, "Перерасход, руб")),
-                "total_cost_rub": _money(_get(total_row, "Общие издержки, руб")),
-            },
-            "annualized": {
-                "fuel_overrun_nm3": _number(annualized.get("fuel_overrun_nm3"), 3),
-                "fuel_overrun_rub": _money(annualized.get("fuel_overrun_rub")),
-                "underproduction_mwh": _number(annualized.get("underproduction_mwh"), 3),
-                "underproduction_rub": _money(annualized.get("underproduction_rub")),
-                "total_cost_rub": _money(annualized.get("total_cost_rub")),
-            },
-        },
-        "weighted_deltas": {
-            "n_priv": _number(weighted.get("delta_n"), 3),
-            "n_priv_percent": _fixed_number(weighted.get("delta_n_percent")),
-            "b_priv": _number(weighted.get("delta_b"), 3),
-            "b_priv_percent": _fixed_number(weighted.get("delta_b_percent")),
-            "eta_gtu_pp": _number(weighted.get("delta_eta"), 3),
-            "eta_gtu_percent": _number(weighted.get("delta_eta_percent"), 3),
-        },
+        "economics": _economics_context(economics_result, nominal_hours.get("power_threshold")),
+        "weighted_deltas": _weighted_deltas_context(delta_table),
     }
 
 
@@ -583,6 +636,26 @@ def list_templates(template_dir: str | Path = DEFAULT_TEMPLATE_DIR) -> list[Path
     return sorted(path for path in directory.glob("*.docx") if path.is_file())
 
 
+class _AngleReportTemplate(DocxTemplate):
+    # Replace legacy numeric percent tags and their suffix in the rendered copy.
+    _ANGLE_FIELD = re.compile(
+        r"(\{\{[^{}]*\.)vna_(threshold_)?percent(\s*\}\})"
+        r"((?:\s|</?w:(?:r|t)\b[^>]*>|<w:rPr\b[^>]*>.*?</w:rPr>)*)%?",
+        re.DOTALL,
+    )
+
+    def patch_xml(self, source):
+        xml = super().patch_xml(source)
+
+        def replace_field(match):
+            prefix, threshold, end, spacing = match.groups()
+            name = "vna_threshold" if threshold else "vna_value"
+            symbol = "°" if match.group().endswith("%") else ""
+            return prefix + name + end + spacing + symbol
+
+        return self._ANGLE_FIELD.sub(replace_field, xml)
+
+
 def generate_report(
     report_data: dict[str, Any],
     template_path: str | Path = DEFAULT_TEMPLATE,
@@ -596,7 +669,8 @@ def generate_report(
         raise FileNotFoundError(f"Шаблон Word не найден: {template}")
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    document = DocxTemplate(str(template))
+    template_type = _AngleReportTemplate if report_data.get("vna_unit") == "°" else DocxTemplate
+    document = template_type(str(template))
     environment = Environment(
         undefined=StrictUndefined,
         autoescape=False,

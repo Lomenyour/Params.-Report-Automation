@@ -11,11 +11,16 @@ from decimal import Decimal, ROUND_FLOOR
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.dates import DateFormatter, date2num
+from matplotlib.ticker import MultipleLocator
 
 # Разбивка на периоды — общая логика, живёт в scr/periods.py,
 # потому что нужна и RH_raschet, и VNA_full.
 import periods as periods_mod
 from pressure_probe import attach_pressure_probe
+from chart_text import apply_figure_font
+from degradation_filters import quality_values
+from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
 from periods import (
     LOW_POWER,
     build_periods,
@@ -28,6 +33,8 @@ from data_loader import (
     RECORD_HOURS, load_source_data, prepare_rh_data,
     PRESSURE_KEYS, available_pressure_channels,
 )
+from vna_units import dominant_vna_interval as _dominant_vna_interval
+from vna_units import valid_vna, vna_interval_mask, vna_unit
 
 
 # Windows-консоль по умолчанию работает в cp1251 и падает
@@ -462,10 +469,8 @@ def maximize_window():
 
 # Цвета кривых: синий, зелёный, фиолетовый — для перепадов.
 # Оранжевый и чёрный намеренно не используются.
-PRESSURE_COLORS = ["#1f77b4", "#2ca02c", "#9467bd"]
 
 # Мощность N — красный
-POWER_COLOR = "#d62728"
 
 
 def plot_pressure_drops(df, periods_df, show=True):
@@ -491,27 +496,31 @@ def plot_pressure_drops(df, periods_df, show=True):
 
     fig, ax = plt.subplots(figsize=(20, 9))
 
-    legacy_index = 0
+    keys = {key for key, _ in series}
     for key, title in series:
-        color = "#17BECF" if key == "fso" else PRESSURE_COLORS[legacy_index % len(PRESSURE_COLORS)]
-        if key != "fso": legacy_index += 1
-
         ax.plot(
             df["date"],
             df[key],
-            ".",
+            "D" if key == "fgo" and "fgo_fto" in keys else ".",
             markersize=3,
             alpha=0.7,
-            color=color,
+            color=f"#{CHANNEL_COLORS[key]}",
             label=f"Перепад {title}, Па"
         )
 
     ax.set_xlabel("Дата")
     ax.set_ylabel("Перепад давления, Па")
-    ax.grid(True, alpha=0.25)
-
-    # Отрицательный перепад — баг датчика. Снизу шкала строго от нуля.
-    ax.set_ylim(bottom=0)
+    lower, upper, days = date_grid(df["date"])
+    low, high, step = pressure_grid(pd.concat([df[key] for key, _ in series], ignore_index=True))
+    ax.set_xlim(lower, upper)
+    ax.set_ylim(low, high)
+    ax.xaxis.set_major_locator(MultipleLocator(days, offset=date2num(lower)))
+    ax.xaxis.set_minor_locator(MultipleLocator(days / 5, offset=date2num(lower)))
+    ax.xaxis.set_major_formatter(DateFormatter("%d.%m.%Y"))
+    ax.yaxis.set_major_locator(MultipleLocator(step))
+    ax.yaxis.set_minor_locator(MultipleLocator(step / 5))
+    ax.grid(which="major", color=f"#{MAJOR_GRID}", linewidth=.75)
+    ax.grid(which="minor", color=f"#{MINOR_GRID}", linewidth=.5)
 
     handles, labels = ax.get_legend_handles_labels()
 
@@ -529,12 +538,14 @@ def plot_pressure_drops(df, periods_df, show=True):
             ".",
             markersize=3,
             alpha=0.5,
-            color=POWER_COLOR,
+            color=f"#{POWER_COLOR}",
             label="N, МВт"
         )
 
         ax_power.set_ylabel("N, МВт")
-        ax_power.set_ylim(bottom=0)
+        low, high, step = power_grid(df["power_n"])
+        ax_power.set_ylim(low, high)
+        ax_power.yaxis.set_major_locator(MultipleLocator(step))
 
         power_handles, power_labels = ax_power.get_legend_handles_labels()
 
@@ -587,6 +598,7 @@ def plot_pressure_drops(df, periods_df, show=True):
                     annotation_clip=False
                 )
 
+    apply_figure_font(fig)
     fig.tight_layout()
     attach_pressure_probe(fig, ax, df)
     if show:
@@ -666,7 +678,7 @@ def boundary_vna_rows(df, start, end, period_number=None):
     mask &= np.isfinite(power) & (power > LOW_POWER)
     working = df.loc[mask].sort_values("date", kind="stable")
     vna = pd.to_numeric(working.get("vna", pd.Series(np.nan, index=working.index)), errors="coerce")
-    valid = np.isfinite(vna) & vna.between(0, 100)
+    valid = valid_vna(vna, vna_unit(df), percent_max=100)
     values = vna.loc[valid].sort_values(ascending=False, kind="stable")
     summary = {"working_records": len(working), "valid_records": len(values),
                "invalid_records": len(working) - len(values),
@@ -770,20 +782,21 @@ def calculate_nominal_hours(df):
     else:
         power_mask = power >= power_threshold
 
-    if "vna" in df.columns:
+    if "vna" in df.columns and vna_unit(df) == "%":
         vna = pd.to_numeric(df["vna"], errors="coerce")
         vna_mask = working & (vna >= VNA_NOMINAL_PERCENT)
     else:
         vna_mask = pd.Series(False, index=df.index)
 
+    vna_records = int(vna_mask.sum()) if vna_unit(df) == "%" else None
     return {
         "distribution": distribution,
         "power_threshold": power_threshold,
-        "vna_threshold": VNA_NOMINAL_PERCENT,
+        "vna_threshold": VNA_NOMINAL_PERCENT if vna_records is not None else None,
         "power_records": int(power_mask.sum()),
         "power_hours": float(power_mask.sum() * RECORD_HOURS),
-        "vna_records": int(vna_mask.sum()),
-        "vna_hours": float(vna_mask.sum() * RECORD_HOURS),
+        "vna_records": vna_records,
+        "vna_hours": vna_records * RECORD_HOURS if vna_records is not None else None,
     }
 
 
@@ -819,11 +832,11 @@ def print_nominal_hours_summary(df):
         f"{summary['power_hours']:.1f} ч "
         f"({summary['power_records']} записей)."
     )
-    print(
-        f"Наработка при ВНА ≥ {VNA_NOMINAL_PERCENT:.0f} %: "
-        f"{summary['vna_hours']:.1f} ч "
-        f"({summary['vna_records']} записей)."
-    )
+    title = f"Наработка при ВНА ≥ {VNA_NOMINAL_PERCENT:.0f} %"
+    if summary["vna_hours"] is None:
+        print(f"{title} — недоступна для ВНА в градусах.")
+    else:
+        print(f"{title} — {summary['vna_hours']:.1f} ч ({summary['vna_records']} записей).")
     print("=" * 78)
     return summary
 
@@ -843,7 +856,9 @@ def format_boundary_value(value):
 def build_boundary_table(df, periods_df):
     """Таблица параметров на номинале по границам периодов."""
 
-    columns = ["Период", "дата", "Порог ВНА, %", "Покрытие, %"] + [title for _, title in BOUNDARY_PARAMETERS]
+    unit = vna_unit(df)
+    vna_column = f"Порог ВНА, {unit}"
+    columns = ["Период", "дата", vna_column, "Покрытие, %"] + [title for _, title in BOUNDARY_PARAMETERS]
 
     rows = []
     summaries = {}
@@ -870,7 +885,7 @@ def build_boundary_table(df, periods_df):
         for tag, boundary in (("нач", start_row), ("кон", end_row)):
 
             record = {"Период": f"{number} {tag}",
-                      "Порог ВНА, %": summary["threshold"],
+                      vna_column: summary["threshold"],
                       "Покрытие, %": round(summary["coverage_percent"], 2)}
 
             if boundary is None:
@@ -893,34 +908,21 @@ def build_boundary_table(df, periods_df):
             rows.append(record)
 
     table = pd.DataFrame(rows, columns=columns)
+    table.attrs["vna_unit"] = unit
     table.attrs["vna_boundary_summary"] = summaries
     # Только метаданные для Word: разности до округления, без новых колонок.
     table.attrs["pressure_deltas_pa"] = pressure_deltas
     return table
 
 
-def _dominant_vna_interval(period_df):
-    """Возвращает самый частый однопроцентный интервал ВНА."""
-
-    vna = pd.to_numeric(period_df["vna"], errors="coerce")
-    vna = vna[(vna >= 0) & (vna <= 100)].dropna()
-    if vna.empty:
-        return None
-
-    interval_start = np.floor(vna).astype(int).clip(upper=99)
-    counts = interval_start.value_counts()
-    start = int(counts.index[0])
-    return float(start), float(start + 1), int(counts.iloc[0])
-
-
-def _fit_time_regression(data, value_column):
+def _fit_time_regression(data, value_column, period=None, filters=()):
     """Считает y = k*x + c, где x — часы наработки."""
 
     if value_column not in data.columns or "hours" not in data.columns:
         return np.nan, np.nan, 0
 
     x = pd.to_numeric(data["hours"], errors="coerce")
-    y = pd.to_numeric(data[value_column], errors="coerce")
+    y = quality_values(data, period, value_column, filters)
     mask = np.isfinite(x) & np.isfinite(y)
 
     if mask.sum() < 2 or x[mask].nunique() < 2:
@@ -965,12 +967,15 @@ def _equation(slope, intercept):
     return f"{slope:.10f} × x {sign} {abs(intercept):.10f}"
 
 
-def build_boundary_delta_table(df, periods_df, vna_data=None):
-    """Строит таблицу дельт по регрессиям в доминирующем интервале ВНА."""
+def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=None, filters=()):
+    """Строит таблицу дельт по автоматическим или явно выбранным интервалам ВНА."""
 
     rows = []
     period_start_values = {}
     vna_intervals = {}
+    regression_counts = {}
+    vna_windows = vna_windows or {}
+    unit = vna_unit(vna_data) if vna_data is not None else vna_unit(df)
 
     for row in periods_df.itertuples(index=False):
         period_number = int(row.period)
@@ -986,28 +991,33 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
         if "period" in vna_data.columns:
             vna_period = vna_data[vna_data["period"] == period_number].copy()
         else:
-            vna_period = vna_data.copy()
+            dates = pd.to_datetime(vna_data["date"], errors="coerce")
+            vna_period = vna_data.loc[dates.between(row.date_start, row.date_end)]
 
-        interval = _dominant_vna_interval(vna_period)
-        if interval is None:
-            rows.append({"Период": period_number, "VNA-фильтр": "нет данных"})
-            continue
-
-        vna_start, vna_end, vna_count = interval
-        vna_intervals[period_number] = interval
-        selected = vna_period[
-            (pd.to_numeric(vna_period["vna"], errors="coerce") >= vna_start)
-            & (pd.to_numeric(vna_period["vna"], errors="coerce") < vna_end)
-        ].copy()
+        vna = pd.to_numeric(vna_period["vna"], errors="coerce")
+        if period_number in vna_windows:
+            window = vna_windows[period_number]
+            selected = vna_period.loc[window.select(vna)] if window is not None else vna_period.iloc[:0]
+            filter_label = f"{window.label} ({len(selected)})" if window is not None else "нет данных"
+        else:
+            interval = _dominant_vna_interval(vna_period)
+            if interval is None:
+                rows.append({"Период": period_number, "VNA-фильтр": "нет данных"})
+                continue
+            vna_start, vna_end, vna_count = interval
+            vna_intervals[period_number] = interval
+            selected = vna_period.loc[vna_interval_mask(vna, vna_start, vna_end, unit)]
+            filter_label = f"{vna_start:.0f}–{vna_end:.0f} {unit} ({vna_count})"
 
         hours_start = pd.to_numeric(period_df["hours"], errors="coerce").iloc[0]
         hours_end = pd.to_numeric(period_df["hours"], errors="coerce").iloc[-1]
 
         regressions = {
-            "N": _fit_time_regression(selected, "power"),
-            "b": _fit_time_regression(selected, "fuel_specific"),
-            "eta": _fit_time_regression(selected, "eta_gtu"),
+            "N": _fit_time_regression(selected, "power", period_number, filters),
+            "b": _fit_time_regression(selected, "fuel_specific", period_number, filters),
+            "eta": _fit_time_regression(selected, "eta_gtu", period_number, filters),
         }
+        regression_counts[period_number] = {key: fit[2] for key, fit in regressions.items()}
 
         delta_n, raw_n = _regression_delta(
             regressions["N"][0], hours_start, hours_end
@@ -1039,7 +1049,7 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
 
         rows.append({
             "Период": period_number,
-            "VNA-фильтр": f"{vna_start:.0f}–{vna_end:.0f} % ({vna_count})",
+            "VNA-фильтр": filter_label,
             "Часы начала": hours_start,
             "Часы конца": hours_end,
             "k_Nприв": regressions["N"][0],
@@ -1057,17 +1067,17 @@ def build_boundary_delta_table(df, periods_df, vna_data=None):
         })
 
         print()
-        print(
-            f"Период {period_number}: регрессии по ВНА "
-            f"{vna_start:.0f}–{vna_end:.0f} % ({vna_count} записей)"
-        )
+        print(f"Период {period_number}: регрессии по ВНА {filter_label}")
         print(f"  Nприв = {_equation(*regressions['N'][:2])}")
         print(f"  bприв = {_equation(*regressions['b'][:2])}")
         print(f"  ηГТУ  = {_equation(*regressions['eta'][:2])}")
 
     result = pd.DataFrame(rows)
+    result.attrs["vna_unit"] = unit
     result.attrs["period_start_values"] = period_start_values
     result.attrs["vna_intervals"] = vna_intervals
+    result.attrs["vna_windows"] = dict(vna_windows)
+    result.attrs["regression_counts"] = regression_counts
     result.attrs["weighted_summary"] = (
         build_weighted_delta_summary(result) if not result.empty else None
     )
@@ -1272,6 +1282,19 @@ def main(data=None, periods_only=False, show_plots=True, vna_data=None,
             "Часы ВНА выше 80 %": nominal_hours["vna_hours"],
         }])
 
+    results, all_windows = calculate_rh_windows(df)
+    print()
+    print("ГОТОВО!")
+    print(f"Найдено периодов: {df['period'].nunique()}")
+
+    if show_plots:
+        plot_selected_windows(df, results)
+
+    return df, periods_df, results, all_windows
+
+
+def calculate_rh_windows(df):
+    """Fit RH windows inside the accepted periods using usable power values."""
     all_windows = []
     results = []
 
@@ -1419,16 +1442,7 @@ def main(data=None, periods_only=False, show_plots=True, vna_data=None,
     # СВОДКА (Excel не пишем — только вывод в консоль)
     # ========================================================
 
-    result_df = pd.DataFrame(results)
-
-    print()
-    print("ГОТОВО!")
-    print(f"Найдено периодов: {df['period'].nunique()}")
-
-    if show_plots:
-        plot_selected_windows(df, results)
-
-    return df, periods_df, results, all_windows
+    return results, all_windows
 
 
 # ============================================================
@@ -1636,12 +1650,12 @@ def plot_selected_windows(df, results, show=True):
         # ПОДПИСИ
         # ====================================================
 
-        ax.set_xlabel("Приведённая мощность, МВт", fontsize=16, fontfamily="Times New Roman")
-        ax.set_ylabel("Приведённый расход газа, нм³/ч", fontsize=16, fontfamily="Times New Roman")
+        ax.set_xlabel("Приведённая мощность, МВт", fontsize=16)
+        ax.set_ylabel("Приведённый расход газа, нм³/ч", fontsize=16)
 
         ax.set_title(
             f"Период {period} — расходная характеристика, вариант №{rank}",
-            fontsize=10, fontfamily="Times New Roman"
+            fontsize=10
         )
 
         # ====================================================
@@ -1655,7 +1669,7 @@ def plot_selected_windows(df, results, show=True):
         ):
             text = f"{title} состояние {date:%d.%m.%Y}\n{rh_equation('B', k, b)}"
             boxes[prefix] = ax.text(x, y, text,
-                transform=ax.transAxes, va="top", fontsize=10, fontfamily="Times New Roman",
+                transform=ax.transAxes, va="top", fontsize=10,
                 bbox=dict(boxstyle="square,pad=0.3", facecolor="white", edgecolor=color))
         annotations.append((ax, result, boxes, (float(all_power.min()), float(all_power.max()))))
 
@@ -1665,7 +1679,7 @@ def plot_selected_windows(df, results, show=True):
         )
 
         ax.tick_params(labelsize=16)
-        ax.legend(prop={"family": "Times New Roman", "size": 16}, loc="lower right")
+        ax.legend(fontsize=16, loc="lower right")
 
     # ========================================================
     # ГАСИМ НЕИСПОЛЬЗОВАННЫЕ ЯЧЕЙКИ СЕТКИ
@@ -1674,6 +1688,7 @@ def plot_selected_windows(df, results, show=True):
     for ax in flat_axes[n:]:
         ax.axis("off")
 
+    apply_figure_font(fig)
     fig.tight_layout()
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()

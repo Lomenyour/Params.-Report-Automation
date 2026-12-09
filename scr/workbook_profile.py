@@ -579,16 +579,39 @@ def calculation_recipes(layout, columns):
     return columns,{key:recipes[key] for key in scope['calculated']}
 
 
+def keep_first_book_roles(layout, rows, previous=()):
+    """Retain existing owners of requested roles and demote later assignments."""
+    requested = {row['column']: row.get('role', '') for row in rows}
+    owners = {}
+    for row in previous:
+        role = row.get('role', '')
+        column = row['column']
+        if role and requested.get(column) == role:
+            owners.setdefault(role, column)
+
+    result = []
+    for row in rows:
+        column = row['column']
+        role = row.get('role', '')
+        if not role or owners.setdefault(role, column) == column:
+            result.append(row)
+            continue
+        kind = row.get('kind', 'measured')
+        if kind == 'service':
+            kind = 'computed' if layout.variants.get(column) else 'measured'
+        result.append({**row, 'role': '', 'kind': kind})
+    return result
+
+
 def confirm(layout,station,unit,rows,*,save=True):
     if layout.embedded_owner and layout.embedded_owner!=(station,str(unit)):
         raise ValueError('Встроенный профиль расчёта относится к другой ТЭЦ или ГТУ.')
     if len(rows)!=len(layout.headers) or {r.get('column') for r in rows}!=set(layout.headers):
         raise ValueError('Набор колонок изменился. Повторно откройте проверку книги.')
     columns=[];assigned=set()
-    for row in rows:
+    for row in keep_first_book_roles(layout, rows):
         col=row['column'];role=row.get('role','');kind=row.get('kind','measured')
         if role and role not in ROLES: raise ValueError('Неизвестный параметр '+role)
-        if role in assigned: raise ValueError('Параметр назначен дважды: '+ROLES[role][0])
         if role: assigned.add(role)
         source_unit=str(row.get('unit','')).strip();target_unit=ROLES.get(role,('',''))[1]
         if role=='vna' and canonical_unit(source_unit)=='°':

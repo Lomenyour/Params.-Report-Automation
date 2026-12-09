@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from tkinter.scrolledtext import ScrolledText
 
-from workbook_profile import ROLES, confirm, main_recipe, column_variants, calculation_recipes
+from workbook_profile import ROLES, confirm, main_recipe, column_variants, calculation_recipes, keep_first_book_roles
 from workbook_formulas import references
 from workbook_model import compile_model, calculation_scope
 from formula_display import FormulaNotation, parameter_symbols
@@ -30,8 +30,9 @@ def merge_mapping_rows(layout, original, submitted):
     if len(submitted)!=len(visible) or {row.get('column') for row in submitted}!=visible:
         raise ValueError('Набор видимых колонок изменился. Повторите проверку книги.')
     changes={row['column']:row for row in submitted}
-    return [{**row,**{key:changes[row['column']].get(key,row.get(key,'')) for key in ('role','unit','kind','recipe')}}
+    merged=[{**row,**{key:changes[row['column']].get(key,row.get(key,'')) for key in ('role','unit','kind','recipe')}}
             if row['column'] in changes else dict(row) for row in original]
+    return keep_first_book_roles(layout, merged, previous=original)
 
 
 def formula_view(layout,rows):
@@ -106,6 +107,8 @@ def dialog_payload(layout, rows):
     return {'kind':'bookMapping','title':'Основная книга — параметры и расчёт',
             'note':' '.join(warnings),
             'roles':[{'value':'','label':'Вспомогательная колонка'}]+[{'value':key,'label':value[0]} for key,value in ROLES.items()],
+            'hidden_roles': {row['role']: row['column'] for row in rows
+                             if row['role'] and not str(row['header'] or '').strip()},
             'rows':[{**{key:row[key] for key in ('column','header','role','unit','kind','recipe')},
                      'variants':[{key:item.get(key) for key in ('id','formula','count','error','constant_value')} for item in row['variants']],
                      'application_owned':row['column'] in owned}

@@ -673,7 +673,7 @@
     const bookInputs = [];
     const bookRows=()=>bookInputs.map(item=>({
       column:item.data.column,
-      role:payload.roles.find(role=>role.label===item.role.value)?.value||'',
+      role:item.roleId,
       unit:item.unit.value,
       kind:({'Расчётный':'computed','Измеренный':'measured','Служебный':'service'})[item.kind.value],
       recipe:item.data.recipe,
@@ -709,27 +709,49 @@
       const table=element('table','gtu-mapping-table gtu-book-table'), head=table.createTHead().insertRow();
       ['Колонка книги','Параметр','Единицы','Тип'].forEach(title=>head.append(element('th','',title)));
       const tbody=table.createTBody();
+      const roleLabels = new Map(payload.roles.map(({value, label}) => [value, label]));
+      const roleIds = new Map(payload.roles.map(({value, label}) => [label, value]));
+      const auxiliaryLabel = roleLabels.get('');
       payload.rows.forEach(data=>{
         const row=tbody.insertRow();row.insertCell().textContent=`${data.column} — ${data.header || 'Без заголовка'}`;
-        const selectedRole=payload.roles.find(role=>role.value===data.role)?.label || payload.roles[0].label;
-        const role=GtuChoiceField.create({root,choices:payload.roles.map(role=>role.label),value:selectedRole,label:`Параметр ${data.column}`});
+        const role = GtuChoiceField.create({
+          root, choices:[...roleIds.keys()], value:roleLabels.get(data.role) || auxiliaryLabel,
+          label:`Параметр ${data.column}`, searchable:true,
+        });
         const units=[...new Set(['',...(payload.unit_catalog||[]).map(unit=>unit.symbol),data.unit])];
         const unit=GtuChoiceField.create({root,choices:units,value:data.unit,label:`Единицы ${data.column}`,editable:true});
         const kinds={measured:'Измеренный',computed:'Расчётный',service:'Служебный'};
         const kind=GtuChoiceField.create({root,choices:Object.values(kinds),value:kinds[data.kind],label:`Тип ${data.column}`});
-        row.insertCell().append(role);
-        const showRole=()=>{role.input.title=role.input.value;};
-        role.input.onchange=()=>{
-          showRole();
-          const id=payload.roles.find(item=>item.label===role.input.value)?.value;
-          if(['date','hours_input'].includes(id))kind.input.value='Служебный';
-          else if(id?.startsWith('correction_')){kind.input.value='Расчётный';if(!unit.input.value)unit.input.value='о.е.';}
-          else if(kind.input.value==='Служебный')kind.input.value=data.variants?.length?'Расчётный':'Измеренный';
+        const conflict = element('output', 'gtu-caption gtu-book-role-conflict');
+        row.insertCell().append(role, conflict);
+        const item = {data, roleId:data.role, unit:unit.input, kind:kind.input};
+        role.input.onchange = () => {
+          const label = role.getValue();
+          let id = roleIds.get(label) || '';
+          if (id === item.roleId) return;
+          const owner = id && (payload.hidden_roles?.[id] ||
+            bookInputs.find(other => other.roleId === id)?.data.column);
+          conflict.textContent = '';
+          if (owner) {
+            role.setValue(auxiliaryLabel);
+            id = '';
+            conflict.textContent = `Роль «${label}» уже назначена колонке ${owner}. Эта колонка вспомогательная.`;
+          }
+          item.roleId = id;
+          role.input.title = role.getValue();
+          if (['date', 'hours_input'].includes(id)) {
+            kind.input.value = 'Служебный';
+          } else if (id.startsWith('correction_')) {
+            kind.input.value = 'Расчётный';
+            if (!unit.input.value) unit.input.value = 'о.е.';
+          } else if (kind.input.value === 'Служебный') {
+            kind.input.value = data.variants?.length ? 'Расчётный' : 'Измеренный';
+          }
         };
-        showRole();unit.input.title=data.unit;
+        role.input.title=role.getValue();unit.input.title=data.unit;
         const unitCell=row.insertCell();unitCell.append(unit);
         row.insertCell().append(kind);
-        bookInputs.push({data,role:role.input,unit:unit.input,kind:kind.input});
+        bookInputs.push(item);
       });
       body.append(table);
       const formulaPanel=element('div','gtu-book-formulas');formulaPanel.hidden=true;body.append(formulaPanel);

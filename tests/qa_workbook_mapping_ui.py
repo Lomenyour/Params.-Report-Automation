@@ -45,6 +45,30 @@ def choose(label,value):
     if(!option)return false;option.dispatchEvent(new PointerEvent('pointerdown',{{bubbles:true,cancelable:true}}));return true;}})()''')
     pump(.05)
 
+
+def role_options(column, query):
+    info = json.loads(js(f'''(() => {{
+        const input = document.querySelector('[aria-label="Параметр {column}"]');
+        input.scrollIntoView({{block:'center'}});
+        input.focus();
+        const query = {json.dumps(query)};
+        input.setRangeText(query, 0, input.value.length, 'end');
+        input.dispatchEvent(new InputEvent('input', {{bubbles:true, data:query, inputType:'insertText'}}));
+        return JSON.stringify({{
+            query:input.value, readOnly:input.readOnly, open:input.getAttribute('aria-expanded'),
+            options:[...document.querySelectorAll('.gtu-choice-popup [role=option]')].map(option => option.textContent),
+        }});
+    }})()'''))
+    assert info['query']==query and info['open']=='true', info
+    return info['options']
+
+
+def role_key(column, key):
+    default_allowed = js(f'''document.querySelector('[aria-label="Параметр {column}"]').dispatchEvent(
+        new KeyboardEvent('keydown', {{key:{json.dumps(key)}, bubbles:true, cancelable:true}}))''')
+    pump(.05)
+    return default_allowed
+
 try:
     until=time.monotonic()+25
     while not window.controller.ready and time.monotonic()<until:pump(.05)
@@ -54,12 +78,13 @@ try:
     c=window.controller;c.messages.showerror=Mock()
     with tempfile.TemporaryDirectory() as temporary,patch('workbook_profile.profile_path',return_value=Path(temporary)/'profiles.json'):
         path=Path(temporary)/'book.xlsx';fixture(path)
-        book=load_workbook(path);sheet=book['Данные'];sheet['N1']='kTN';sheet['R1']='Дополнительный датчик';sheet['S1']='kPη';sheet['T1']='Посторонний итог';sheet['U1']='ФСО, Па'
+        book=load_workbook(path);sheet=book['Данные'];sheet['N1']='kTN';sheet['R1']='Дополнительный датчик';sheet['S1']='kPη';sheet['T1']='Посторонний итог';sheet['U1']='ФСО, Па';sheet['Z1']='Резерв датчика'
         for col,label in (('V','kφN'),('W','kPN'),('X','kΔPвхN'),('Y','kΔPвыхN')):sheet[f'{col}1']=label
         for row in (2,3,4):
             sheet[f'Q{row}']=f'=H{row}+1';sheet[f'R{row}']=0;sheet[f'S{row}']=1
             sheet[f'M{row}']=f'=84+Q{row}*0';sheet[f'T{row}']=f'=H{row}*2'
             sheet[f'U{row}']=10+row
+            sheet[f'Z{row}']=.7
             for col in ('V','W','X','Y'):sheet[f'{col}{row}']=1
             sheet[f'I{row}']=f'=H{row}/(V{row}*W{row}*X{row}*N{row}*Y{row})'
         book.save(path)
@@ -119,6 +144,27 @@ try:
             assert 'Q' in dialog.result.recipes
             assert 'T' not in dialog.result.recipes
             assert not (Path(temporary)/'profiles.json').exists()
+        search_dialog=BookMappingDialog(c,layout,rows,'station','1');c.dialog=search_dialog
+        c.dialog_changed.emit(json.dumps(search_dialog.payload,ensure_ascii=False));pump(.15)
+        assert role_options('C','несуществующий параметр')==[]
+        assert js("document.querySelector('.gtu-choice-empty').textContent==='Нет совпадений.'")
+        assert role_key('C','Home') and role_key('C','End')
+        assert not role_key('C','Escape')
+        assert js("document.querySelector('[aria-label=\"Параметр C\"]').value==='Дата и время'")
+        assert role_options('Z','оСТЬ ГАз')==['Плотность газа']
+        role_key('Z','Enter')
+        assert role_options('R','ность газа')==['Плотность газа']
+        role_key('R','Enter')
+        assert js("document.querySelector('[aria-label=\"Параметр Z\"]').value==='Плотность газа'")
+        assert js("document.querySelector('[aria-label=\"Параметр R\"]').value==='Вспомогательная колонка'")
+        assert js("document.querySelector('[aria-label=\"Параметр R\"]').closest('td').querySelector('output').textContent.includes('колонке Z')")
+        choose('Параметр Z','Вспомогательная колонка')
+        assert role_options('R','ность газа')==['Плотность газа']
+        role_key('R','Enter')
+        assert js("document.querySelector('[aria-label=\"Параметр R\"]').closest('td').querySelector('output').textContent===''")
+        js("document.querySelector('.gtu-dialog-actions .gtu-primary').click()");pump(.15)
+        assert c.dialog is None and search_dialog.result.bindings['gas_density']['column']=='R'
+        assert not (Path(temporary)/'profiles.json').exists()
         angle_dialog=BookMappingDialog(c,layout,rows,'station','1');c.dialog=angle_dialog
         c.dialog_changed.emit(json.dumps(angle_dialog.payload,ensure_ascii=False));pump(.15)
         choose('Единицы B','°')
@@ -137,6 +183,6 @@ try:
         js("document.querySelector('.gtu-dialog-actions button').click()");pump(.1)
         assert c.dialog is None
     assert not errors,errors
-    print('PASS: aligned workbook mapping, formulas, read-only coefficients, bounded dropdowns, direct degrees, no settings writes')
+    print('PASS: workbook mapping and formulas, role search by keyboard, first assignment, direct degrees, no settings writes')
 finally:
     window.close();application.processEvents()

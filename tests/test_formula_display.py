@@ -122,6 +122,23 @@ class FormulaViewTests(unittest.TestCase):
         self.assertEqual(setup.bindings['power_n']['column'],'H')
         self.assertEqual(setup.bindings['power_n']['unit'],'МВт')
 
+    def test_repeat_role_from_editor_preserves_previous_owner_and_helper_type(self):
+        layout, rows = self.read()
+        layout.headers['C'] = None
+        next(row for row in rows if row['column'] == 'C')['header'] = ''
+        payload = dialog_payload(layout, rows)
+        self.assertEqual(payload['hidden_roles'], {'date': 'C'})
+        submitted = {row['column']: row for row in payload['rows']}
+        submitted['A'].update(role='power_n', kind='measured')
+        submitted['N'].update(role='date', kind='service')
+
+        merged = {row['column']: row for row in merge_mapping_rows(layout, rows, payload['rows'])}
+
+        self.assertEqual(merged['H']['role'], 'power_n')
+        self.assertEqual(merged['C']['role'], 'date')
+        self.assertEqual((merged['A']['role'], merged['A']['kind']), ('', 'measured'))
+        self.assertEqual((merged['N']['role'], merged['N']['kind']), ('', 'computed'))
+
     def test_legacy_losses_are_labelled_program_calculations_not_old_formulas(self):
         layout,rows=self.read()
         for row in formula_view(layout,rows)['rows']:

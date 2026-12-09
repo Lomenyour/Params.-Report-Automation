@@ -297,12 +297,34 @@ class WorkbookProfileTests(unittest.TestCase):
         restored=wp.suggestions(self.layout,'station','1')
         self.assertEqual(next(row for row in restored if row['column']=='A')['role'],'t')
 
-    def test_missing_required_and_duplicate_roles_rejected(self):
+    def test_missing_required_role_rejected(self):
         rows=wp.suggestions(self.layout,'station','1');rows[0]['role']=''
         with self.assertRaisesRegex(ValueError,'Назначьте'):wp.confirm(self.layout,'station','1',rows,save=False)
-        rows[0]['role']='vna'
-        rows[0]['unit']='%'
-        with self.assertRaisesRegex(ValueError,'дважды'):wp.confirm(self.layout,'station','1',rows,save=False)
+
+    def test_duplicate_role_keeps_first_and_preserves_a_computed_helper(self):
+        book = load_workbook(self.path)
+        sheet = book['Данные']
+        sheet['Q1'] = 'Внешний датчик'
+        for row in (2, 3, 4):
+            sheet[f'Q{row}'] = .7
+        book.save(self.path)
+        layout = wp.read_layout(self.path)
+        rows = wp.suggestions(layout, 'station', '1')
+        by_column = {row['column']: row for row in rows}
+        by_column['Q'].update(role='gas_density', kind='measured', unit='кг/нм³')
+        by_column['N'].update(role='gas_density', kind='computed', unit='о.е.')
+        submitted = [by_column['Q'], *(row for row in rows if row['column'] != 'Q')]
+
+        setup = wp.confirm(layout, 'station', '1', submitted)
+
+        self.assertEqual(setup.bindings['gas_density']['column'], 'Q')
+        helper = next(row for row in setup.columns if row['column'] == 'N')
+        self.assertEqual((helper['role'], helper['kind'], helper['unit']), ('', 'computed', 'о.е.'))
+        self.assertIn('N', setup.recipes)
+        self.assertEqual(by_column['N']['role'], 'gas_density')
+        persisted = {row['column']: row for row in wp.suggestions(layout, 'station', '1')}
+        self.assertEqual(persisted['N']['role'], '')
+        self.assertEqual(persisted['Q']['role'], 'gas_density')
 
     def test_import_needs_formula_for_computed_parameters(self):
         with self.assertRaisesRegex(ValueError,'КПД'):wp.validate_recalculation(self.setup_book())

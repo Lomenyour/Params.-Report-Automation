@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import sys
+import tempfile
 import time
 from unittest.mock import Mock, patch
 
@@ -12,8 +13,11 @@ sys.path.insert(0,str(ROOT/'scr'))
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics, QTextCursor
 from PySide6.QtWidgets import QApplication
+import pandas as pd
+from calculation_snapshot import CalculationSnapshot
 from desktop_app import DesktopWindow
 from log_viewer import LogViewer
+from result_export import DataSheetValues
 
 # Use Windows font rendering while keeping both test windows unexposed.
 _log_init=LogViewer.__init__
@@ -28,6 +32,8 @@ window.setAttribute(Qt.WA_DontShowOnScreen,True)
 window.show()
 errors=[]
 window.page.javaScriptConsoleMessage=lambda level,message,line,source:errors.append(message)
+original_excepthook = sys.excepthook
+sys.excepthook = lambda kind, error, _trace: errors.append(f'{kind.__name__}: {error}')
 
 
 def pump(seconds=.05):
@@ -45,6 +51,7 @@ def js(code):
     return result[0]
 
 
+fixture = tempfile.TemporaryDirectory()
 try:
     end=time.monotonic()+30
     while not window.controller.ready and time.monotonic()<end:pump(.05)
@@ -58,8 +65,10 @@ try:
     station=c.station_repository.get_station('izhevsk_tec')
     c.station_var.set(station.name)
     c.unit_var.set(c.station_repository.list_turbines(station.id)[0].name)
-    c.selected_file=ROOT/'data/qa_source_workbook_20261110/original.xlsx'
-    c.selected_raw_file=ROOT/'data/qa_source_workbook_20261110/raw.csv'
+    c.selected_file=Path(fixture.name)/'original.xlsx'
+    c.selected_raw_file=Path(fixture.name)/'raw.csv'
+    c.selected_file.touch()
+    c.selected_raw_file.touch()
     c.selected_raw_sheet.set('CSV')
     c.raw_sheet_combo.configure(values=['CSV'])
     c.calculation_mode.set('import')
@@ -83,7 +92,11 @@ try:
     pump(.1)
     c.files.asksaveasfilename.assert_called_once()
     c.start_calculation.assert_not_called();c._parse_tariff.assert_not_called()
-    snapshot=object();c.last_result=snapshot
+    snapshot = CalculationSnapshot(
+        data=DataSheetValues(pd.DataFrame(), header_row=0), sections=[], pressure_chart=None,
+        report_data={}, input_files=(c.selected_file, c.selected_raw_file), filename_stem='qa',
+    )
+    c.last_result = snapshot
     c.messages.showinfo=Mock();c.messages.showwarning=Mock();c.messages.showerror=Mock()
     c.files.asksaveasfilename=Mock(return_value=str(ROOT/'build_test/source_book_ui_result.xlsx'))
     c.station_repository.save_tariffs=Mock()
@@ -155,6 +168,8 @@ try:
     assert not errors,errors
     print('PASS: source-book availability/guards; no analytics/tariffs; 5000 log lines, live append, search, copy, reopen and responsive UI')
 finally:
+    sys.excepthook = original_excepthook
     window.controller.source_book_running=False
     window.controller.period_request=None
     window.close();pump(.1)
+    fixture.cleanup()

@@ -32,7 +32,7 @@ try {
     $chart = $chartObject.Chart
     $fso = $series[0]
     if ($fso.AxisGroup -ne 1) { throw 'FSO is not on the pressure axis.' }
-    if ($fso.MarkerForegroundColor -ne 0xCFBE17) { throw 'FSO marker color does not match #17BECF.' }
+    if ($fso.MarkerForegroundColor -ne 0xC07000) { throw 'FSO marker color does not match #0070C0.' }
     $values = @($fso.Values)
     if ($values.Count -lt 2) { throw 'FSO has no chart points.' }
     if ($chart.Axes(2).MinimumScale -ne 0) { throw 'Pressure axis minimum changed.' }

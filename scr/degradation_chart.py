@@ -58,6 +58,9 @@ def prepare_degradation_plot(
     *, filters=(), include_original=False,
 ) -> DegradationPlot | None:
     """Выбирает тот же диапазон ВНА, что и регрессия деградации."""
+    fuel_filter = delta_table.attrs.get("fuel_filter") if delta_table is not None else None
+    if fuel_filter is not None:
+        values = fuel_filter.degradation_rows(values)
     if values is None or values.empty or periods is None or periods.empty:
         return None
 
@@ -127,8 +130,10 @@ def prepare_degradation_plot(
             rule = f"{lower:g} % ≤ ВНА ≤ {upper:g} %"
         descriptions.append({
             "period": number,
-            "date_start": pd.Timestamp(row.date_start),
-            "date_end": pd.Timestamp(row.date_end),
+            "date_start": (pd.Timestamp(period_data["date"].min()) if fuel_filter is not None
+                           and fuel_filter.dates.active else pd.Timestamp(row.date_start)),
+            "date_end": (pd.Timestamp(period_data["date"].max()) if fuel_filter is not None
+                         and fuel_filter.dates.active else pd.Timestamp(row.date_end)),
             "vna_start": float(lower),
             "vna_end": float(upper),
             "vna_rule": rule,
@@ -295,7 +300,7 @@ def _summary_cells(sheet, plot: DegradationPlot, start_row: int, start_col: int)
     header_row = start_row + 38
     layout = (
         (1, 3, "Период"),
-        (4, 7, "Даты периода"),
+        (4, 7, "Даты анализа"),
         (8, 10, "ВНА-фильтр"),
         (11, 12, "Точек"),
         (13, 14, "ΔN, МВт"),

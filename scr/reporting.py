@@ -383,7 +383,7 @@ def _economics_context(economics_result, nominal_power=None):
     vna_threshold = economics_result.get("vna_threshold")
     unit = economics_result.get("vna_unit", "%")
     power_threshold = nominal_power
-    if economics_result.get('method') == 'period_thresholds_half_hour_v2':
+    if economics_result.get('method') in ('period_thresholds_half_hour_v2', 'period_thresholds_hourly_fuel_v1'):
         power_threshold = economics_result.get('power_threshold')
     if power_threshold is None:
         power_threshold = economics_result.get("power_threshold")
@@ -400,12 +400,13 @@ def _economics_context(economics_result, nominal_power=None):
         f'период {row["number"]}: Nприв ≥ {row["power_threshold_mw"]} МВт, '
         f'ВНА ≥ {row["vna_threshold"]} {unit}' for row in economic_periods)
     annual_hours = economics_result.get('annualization_hours') or {}
+    method_note = ('Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
+                   'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.')
     return {
         'method': economics_result.get('method', 'legacy'),
         'periods': economic_periods,
         'thresholds_description': ('Пороги: ' + thresholds_description + '.') if thresholds_description else '',
-        'method_note': 'Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
-            'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.',
+        'method_note': ' '.join(filter(None, (method_note, economics_result.get('fuel_analysis_note')))),
         'annualization_hours': {
             'underproduction': _number(annual_hours.get('underproduction'), 1),
             'fuel': _number(annual_hours.get('fuel'), 1),

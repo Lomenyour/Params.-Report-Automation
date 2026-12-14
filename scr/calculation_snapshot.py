@@ -7,6 +7,8 @@ from pathlib import Path
 from numbers import Integral
 from typing import Any, TYPE_CHECKING
 
+from fuel_selection import AnalysisSelection
+
 if TYPE_CHECKING:
     import pandas as pd
     from data_assembly import AssembledData
@@ -37,6 +39,7 @@ class CalculationSnapshot:
     regression_date_column: str | None = None
     automatic_economics_thresholds: dict[int, LocalEconomicsThresholds] = field(default_factory=dict)
     local_economics_thresholds: dict[int, LocalEconomicsThresholds] = field(default_factory=dict)
+    analysis_selection: AnalysisSelection = field(default_factory=AnalysisSelection)
 
     def with_tariffs(self, tariffs: StationTariffs) -> CalculationSnapshot:
         """Update monetary results with the selection and loss columns already accepted."""
@@ -83,6 +86,11 @@ class CalculationSnapshot:
     def with_vna_regressions(self, choices: dict[int, VNARegressionChoice]) -> CalculationSnapshot:
         return self._with_regression_selection(choices, getattr(self.pressure_chart, "degradation_filters", ()))
 
+    def with_analysis_selection(self, selection: AnalysisSelection) -> CalculationSnapshot:
+        return self._with_regression_selection(
+            self.vna_regression_choices, getattr(self.pressure_chart, "degradation_filters", ()),
+            analysis=selection)
+
     def with_degradation_filter(self, period, metric, bounds) -> CalculationSnapshot:
         from degradation_chart import prepare_degradation_plot
         from degradation_filters import update_filter
@@ -110,7 +118,7 @@ class CalculationSnapshot:
         filters = update_filter(chart.degradation_filters, points, period, metric, bounds)
         return self._with_regression_selection(self.vna_regression_choices, filters)
 
-    def _with_regression_selection(self, choices, filters) -> CalculationSnapshot:
+    def _with_regression_selection(self, choices, filters, *, analysis=None) -> CalculationSnapshot:
         """Update every output from one accepted selection, retaining the input measurements."""
         import pandas as pd
         from reporting import update_regression_report
@@ -124,14 +132,25 @@ class CalculationSnapshot:
         if (chart is None or chart.rh_values is None or chart.degradation_values is None or
                 tariffs is None or self.regression_date_column is None):
             raise ValueError("Сначала выполните расчёт с принятыми периодами.")
+        analysis = self.analysis_selection if analysis is None else analysis
+        if (analysis.fuel.active or analysis.hourly) and "fuel_flow" not in chart.rh_values:
+            raise ValueError("Назначьте измеренный расход топлива B в маппинге основной книги.")
+        if analysis.hourly and "power_n" not in chart.rh_values:
+            raise ValueError("Для часовых пар назначьте измеренную мощность N.")
         windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, choices)
         choices = {number: choice for number, choice in choices.items() if choice.mode != "auto"}
-        if choices == self.vna_regression_choices and filters == chart.degradation_filters:
+        if (choices == self.vna_regression_choices and filters == chart.degradation_filters and
+                analysis == self.analysis_selection):
             return self
 
+        chart_windows = windows
+        if analysis.fuel.dates.active and choices:
+            chart_values = chart.rh_values.loc[analysis.fuel.dates.select(chart.rh_values["date"])]
+            chart_windows = resolve_vna_regression_windows(chart_values, chart.periods, choices)
         delta = build_boundary_delta_table(chart.rh_values, chart.periods,
-                                           chart.degradation_values, vna_windows=windows, filters=filters)
-        economics = self._calculate_economics(tariffs, delta, windows, filters)
+                                           chart.degradation_values, vna_windows=chart_windows, filters=filters,
+                                           fuel_filter=analysis.fuel)
+        economics = self._calculate_economics(tariffs, delta, windows, filters, analysis=analysis)
         summary = vna_regression_summary(chart.periods, delta, economics, choices)
         data = self._data_with_economic_result(economics)
         updated_tables = {"Дельты по регрессиям": delta, "Экономика": economics["table"],
@@ -140,20 +159,22 @@ class CalculationSnapshot:
                      if band.metric == "power" and band.dates}
         new_power = {band.period: band.dates for band in filters if band.metric == "power" and band.dates}
         rh_results, nominal = chart.rh_results, None
-        if old_power != new_power:
+        if old_power != new_power or analysis != self.analysis_selection:
             rh_data = chart.rh_values.copy()
             for period, records in chart.rh_values.groupby("period"):
                 rh_data.loc[records.index, "power"] = quality_values(records, period, "power", filters)
+            rh_results, _ = calculate_rh_windows(rh_data, selection=analysis)
+        if old_power != new_power:
             nominal = calculate_nominal_hours(rh_data)
-            rh_results, _ = calculate_rh_windows(rh_data)
             updated_tables["Наработка и пороги"] = pd.DataFrame([{
                 "Порог Nприв, МВт": nominal["power_threshold"],
                 "Часы Nприв выше порога": nominal["power_hours"],
                 "Часы ВНА выше 80 %": nominal["vna_hours"],
             }])
         filter_section = "Ручные исключения из расчёта"
+        analysis_section = "Отбор расхода и РХ"
         sections = [(key, updated_tables.get(key, table)) for key, table in self.sections
-                    if key != filter_section]
+                    if key not in (filter_section, analysis_section)]
         if filters:
             labels = dict(DATA_COLUMNS)
             sections.append((filter_section, pd.DataFrame([
@@ -162,13 +183,21 @@ class CalculationSnapshot:
                  "Исключённый замер": date.strftime("%d.%m.%Y %H:%M:%S") if date is not None else "—"}
                 for band in filters for date in (sorted(band.dates) or [None])
             ])))
+        report_data = update_regression_report(self.report_data, delta, economics, nominal_hours=nominal)
+        if analysis.active:
+            description = analysis.description(chart.rh_values.attrs.get('fuel_flow_unit', ''))
+            sections.append((analysis_section, pd.DataFrame(description.items(), columns=['Условие', 'Значение'])))
+            report_data['analysis_selection'] = description
+        else:
+            report_data.pop('analysis_selection', None)
         return replace(
             self, data=data, sections=sections,
             pressure_chart=replace(chart, degradation_deltas=delta, degradation_filters=filters,
                                    rh_results=rh_results),
-            report_data=update_regression_report(self.report_data, delta, economics, nominal_hours=nominal),
+            report_data=report_data,
             vna_regression_summary=summary, vna_regression_choices=choices,
             automatic_economics_thresholds=economics["automatic_thresholds"],
+            analysis_selection=analysis,
         )
 
     def _data_with_economic_result(self, economics):
@@ -182,7 +211,7 @@ class CalculationSnapshot:
             data.apply_economic_result(economics, self.regression_date_column)
         return data
 
-    def _calculate_economics(self, tariffs, delta, windows, filters, *, local_thresholds=None):
+    def _calculate_economics(self, tariffs, delta, windows, filters, *, local_thresholds=None, analysis=None):
         from economics import calculate_economics
         from time_axis import book_date_location
 
@@ -194,6 +223,7 @@ class CalculationSnapshot:
             electricity_cost_rub_per_mwh=tariffs.electricity_cost_rub_per_mwh,
             vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows, filters=filters,
             local_thresholds=self.local_economics_thresholds if local_thresholds is None else local_thresholds,
+            analysis=self.analysis_selection if analysis is None else analysis,
             date_location=book_date_location(self.input_files[0] if self.input_files else None,
                                              self.regression_date_column),
         )

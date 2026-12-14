@@ -20,6 +20,7 @@ import periods as periods_mod
 from pressure_probe import attach_pressure_probe
 from chart_text import apply_figure_font
 from degradation_filters import quality_values
+from fuel_selection import FuelFilter, hourly_rows
 from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
 from periods import (
     LOW_POWER,
@@ -218,31 +219,22 @@ def relative_diff(a, b):
 # АДАПТИВНЫЙ РАЗМЕР ЗОНЫ
 # ============================================================
 
-def compute_zone_size(n_records):
-    zone_size = ZONE_SIZE
-    max_by_period = n_records // 2
-
-    if zone_size > max_by_period:
-        zone_size = max_by_period
-
-    if zone_size < WINDOW_SIZE:
-        zone_size = WINDOW_SIZE
-
-    return zone_size
+def compute_zone_size(n_records, window_size=WINDOW_SIZE):
+    return max(min(ZONE_SIZE * window_size // WINDOW_SIZE, n_records // 2), window_size)
 
 
 # ============================================================
 # РЕГРЕССИЯ ДЛЯ ОКНА
 # ============================================================
 
-def calculate_window(window):
+def calculate_window(window, window_size=WINDOW_SIZE):
     power = pd.to_numeric(window["power"], errors="coerce").to_numpy(dtype=float)
     fuel = pd.to_numeric(window["fuel"], errors="coerce").to_numpy(dtype=float)
 
-    if len(power) != WINDOW_SIZE:
+    if len(power) != window_size:
         return None
 
-    if np.isnan(power).any() or np.isnan(fuel).any():
+    if not (np.isfinite(power).all() and np.isfinite(fuel).all()):
         return None
 
     if np.std(power) < 1e-12:
@@ -263,17 +255,20 @@ def calculate_window(window):
 # СОЗДАНИЕ СКОЛЬЗЯЩИХ ОКОН
 # ============================================================
 
-def make_windows(period_df, zone_type, period_number, zone_size):
+def make_windows(period_df, zone_type, period_number, zone_size, *, hourly=False):
     windows = []
+    window_size = WINDOW_SIZE // 2 if hourly else WINDOW_SIZE
 
     if zone_type == "START":
         zone = period_df.iloc[:zone_size].copy()
     else:
         zone = period_df.iloc[-zone_size:].copy()
 
-    for i in range(len(zone) - WINDOW_SIZE + 1):
-        window = zone.iloc[i:i + WINDOW_SIZE]
-        metrics = calculate_window(window)
+    for i in range(len(zone) - window_size + 1):
+        window = zone.iloc[i:i + window_size]
+        if hourly and not window["date"].diff().iloc[1:].eq(pd.Timedelta(hours=1)).all():
+            continue
+        metrics = calculate_window(window, window_size)
 
         if metrics is None:
             continue
@@ -613,10 +608,10 @@ def plot_pressure_drops(df, periods_df, show=True):
 # ПОСТРОЕНИЕ 48-СТРОЧНЫХ ФРЕЙМОВ ДЛЯ КОНКРЕТНОЙ ПАРЫ
 # ============================================================
 
-def build_pair_frames(period_df, zone_size, start_id, end_id):
+def build_pair_frames(period_df, zone_size, start_id, end_id, window_size=WINDOW_SIZE):
     """
     Возвращает два DataFrame (START-окно и END-окно)
-    с колонками date, power, fuel — ровно те 48 строк,
+    с колонками date, power, fuel — ровно те строки,
     которые попали в регрессию для этой пары.
     """
     start_zone = period_df.iloc[:zone_size].copy()
@@ -628,8 +623,8 @@ def build_pair_frames(period_df, zone_size, start_id, end_id):
     s_idx = parse_idx(start_id)
     e_idx = parse_idx(end_id)
 
-    s_win = start_zone.iloc[s_idx:s_idx + WINDOW_SIZE].copy()
-    e_win = end_zone.iloc[e_idx:e_idx + WINDOW_SIZE].copy()
+    s_win = start_zone.iloc[s_idx:s_idx + window_size].copy()
+    e_win = end_zone.iloc[e_idx:e_idx + window_size].copy()
 
     s_out = s_win[["date", "power", "fuel"]].reset_index(drop=True)
     e_out = e_win[["date", "power", "fuel"]].reset_index(drop=True)
@@ -967,7 +962,8 @@ def _equation(slope, intercept):
     return f"{slope:.10f} × x {sign} {abs(intercept):.10f}"
 
 
-def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=None, filters=()):
+def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=None, filters=(),
+                               fuel_filter=FuelFilter()):
     """Строит таблицу дельт по автоматическим или явно выбранным интервалам ВНА."""
 
     rows = []
@@ -975,6 +971,9 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
     vna_intervals = {}
     regression_counts = {}
     vna_windows = vna_windows or {}
+    if fuel_filter.active:
+        df = df.loc[fuel_filter.dates.select(df["date"])]
+        vna_data = fuel_filter.degradation_rows(vna_data)
     unit = vna_unit(vna_data) if vna_data is not None else vna_unit(df)
 
     for row in periods_df.itertuples(index=False):
@@ -1011,6 +1010,14 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
 
         hours_start = pd.to_numeric(period_df["hours"], errors="coerce").iloc[0]
         hours_end = pd.to_numeric(period_df["hours"], errors="coerce").iloc[-1]
+        ranges = dict.fromkeys(("b", "eta"), (hours_start, hours_end))
+        if fuel_filter.active and "hours" in vna_period:
+            period_hours = pd.to_numeric(vna_period["hours"], errors="coerce")
+            for key, metric in (("b", "fuel_specific"), ("eta", "eta_gtu")):
+                if metric in vna_period:
+                    usable = np.isfinite(quality_values(vna_period, period_number, metric, filters))
+                    valid_hours = period_hours.loc[usable & np.isfinite(period_hours)]
+                    ranges[key] = (valid_hours.min(), valid_hours.max())
 
         regressions = {
             "N": _fit_time_regression(selected, "power", period_number, filters),
@@ -1023,10 +1030,10 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
             regressions["N"][0], hours_start, hours_end
         )
         delta_b, raw_b = _regression_delta(
-            regressions["b"][0], hours_start, hours_end
+            regressions["b"][0], *ranges["b"]
         )
         delta_eta, raw_eta = _regression_delta(
-            regressions["eta"][0], hours_start, hours_end
+            regressions["eta"][0], *ranges["eta"]
         )
         # В основных колонках только ухудшение; исходные знаки сохраняются
         # отдельно. NaN остаётся признаком отсутствующего расчёта.
@@ -1036,10 +1043,10 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
             regressions["N"][0], regressions["N"][1], hours_start
         )
         start_b = _regression_value(
-            regressions["b"][0], regressions["b"][1], hours_start
+            regressions["b"][0], regressions["b"][1], ranges["b"][0]
         )
         start_eta = _regression_value(
-            regressions["eta"][0], regressions["eta"][1], hours_start
+            regressions["eta"][0], regressions["eta"][1], ranges["eta"][0]
         )
         period_start_values[period_number] = {
             "N": start_n,
@@ -1078,6 +1085,8 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
     result.attrs["vna_intervals"] = vna_intervals
     result.attrs["vna_windows"] = dict(vna_windows)
     result.attrs["regression_counts"] = regression_counts
+    if fuel_filter.active:
+        result.attrs["fuel_filter"] = fuel_filter
     result.attrs["weighted_summary"] = (
         build_weighted_delta_summary(result) if not result.empty else None
     )
@@ -1293,10 +1302,20 @@ def main(data=None, periods_only=False, show_plots=True, vna_data=None,
     return df, periods_df, results, all_windows
 
 
-def calculate_rh_windows(df):
+def calculate_rh_windows(df, *, selection=None):
     """Fit RH windows inside the accepted periods using usable power values."""
     all_windows = []
     results = []
+    hourly = bool(selection and selection.hourly)
+    window_size = WINDOW_SIZE // 2 if hourly else WINDOW_SIZE
+    if selection is not None and (selection.rh_dates.active or selection.fuel.active or hourly):
+        df = df.loc[selection.rh_dates.select(df["date"]) & selection.fuel.dates.select(df["date"])].copy()
+        if hourly:
+            df = df.loc[hourly_rows(df["date"])]
+        if selection.fuel.active or hourly:
+            usable = selection.fuel.select(df, hourly=hourly)
+            fuel = pd.to_numeric(df["fuel"], errors="coerce")
+            df.loc[~(usable & (fuel > 0)), "fuel"] = np.nan
 
     for period_number, period_df in df.groupby("period"):
         period_df = period_df.reset_index(drop=True)
@@ -1306,8 +1325,8 @@ def calculate_rh_windows(df):
         period_end = period_df["date"].iloc[-1]
         period_days = (period_end - period_start).total_seconds() / 86400
 
-        zone_size = compute_zone_size(n)
-        zone_days = zone_size / 48.0
+        zone_size = compute_zone_size(n, window_size)
+        zone_days = zone_size / window_size
 
         print()
         print("-" * 70)
@@ -1317,15 +1336,15 @@ def calculate_rh_windows(df):
         print(f"  Зона анализа: {zone_size} записей ({zone_days:.2f} сут)")
         print("-" * 70)
 
-        if n < WINDOW_SIZE * 2:
+        if n < window_size * 2:
             print("  Период короче 2 суток — не хватает на START и END, пропуск")
             continue
 
         if n == zone_size * 2:
             print("  Примечание: START и END идут встык, середины периода нет.")
 
-        start_windows = make_windows(period_df, "START", period_number, zone_size)
-        end_windows = make_windows(period_df, "END", period_number, zone_size)
+        start_windows = make_windows(period_df, "START", period_number, zone_size, hourly=hourly)
+        end_windows = make_windows(period_df, "END", period_number, zone_size, hourly=hourly)
 
         print(f"  START окон: {len(start_windows)}")
         print(f"  END окон:   {len(end_windows)}")
@@ -1374,6 +1393,7 @@ def calculate_rh_windows(df):
                 "period_date_end": period_end,
                 "zone_size": zone_size,
                 "zone_days": zone_days,
+                **({"hourly": True} if hourly else {}),
 
                 "start_window_id": row.start_id,
                 "start_window_begin": row.start_begin,
@@ -1415,12 +1435,12 @@ def calculate_rh_windows(df):
             print(f"    {row.status}")
 
             # ----------------------------------------------------
-            # КОНТРОЛЬНЫЕ КОЭФФИЦИЕНТЫ ПО 48 СТРОКАМ ПАРЫ
+            # КОНТРОЛЬНЫЕ КОЭФФИЦИЕНТЫ ПО СТРОКАМ ПАРЫ
             # ----------------------------------------------------
 
             s_df, e_df = build_pair_frames(
                 period_df, zone_size,
-                row.start_id, row.end_id
+                row.start_id, row.end_id, window_size
             )
 
             # Служебные колонки для сверки — коэффициенты

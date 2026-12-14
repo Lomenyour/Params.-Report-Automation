@@ -36,6 +36,7 @@ from compressor_degradation_chart import (
 from compressor_preview import render_compressor_preview
 from degradation_preview import degradation_preview
 from economics import LocalEconomicsThresholds
+from fuel_selection import AnalysisSelection
 from pressure_probe import pressure_probe_payload
 from time_axis import DateValidationError
 from vna_regression import VNARegressionChoice
@@ -322,6 +323,37 @@ class EconomicsThresholdsDialog(Dialog):
         if overrides != self.snapshot.local_economics_thresholds:
             controller._start_snapshot_update(
                 lambda: self.snapshot.with_local_economics_thresholds(overrides), "Пересчёт экономики по местным порогам")
+
+
+class AnalysisSelectionDialog(Dialog):
+    def __init__(self, controller):
+        self.snapshot = controller.last_result
+        selection = self.snapshot.analysis_selection
+        super().__init__(controller, {
+            "kind": "analysisSelection", "title": "Отбор расхода и РХ",
+            "fuel_start": str(selection.fuel.dates.start or ""),
+            "fuel_end": str(selection.fuel.dates.end or ""),
+            "minimum": selection.fuel.minimum, "maximum": selection.fuel.maximum,
+            "rh_start": str(selection.rh_dates.start or ""),
+            "rh_end": str(selection.rh_dates.end or ""),
+            "hourly": selection.hourly,
+            "flow_unit": self.snapshot.pressure_chart.rh_values.attrs.get('fuel_flow_unit', ''),
+        })
+
+    def accept(self, payload):
+        controller = self.controller
+        if self.snapshot is not controller.last_result or not controller._can_edit_tariffs():
+            self.destroy()
+            return
+        try:
+            selection = AnalysisSelection.from_fields(payload)
+        except ValueError as error:
+            controller.messages.showerror("Отбор расхода и РХ", str(error))
+            return
+        self.destroy()
+        if selection != self.snapshot.analysis_selection:
+            controller._start_snapshot_update(
+                lambda: self.snapshot.with_analysis_selection(selection), "Пересчёт по выбранному отбору")
 
 
 class MappingDialog(Dialog):
@@ -1115,6 +1147,11 @@ class DesktopController(QObject):
             return
         if name == "editEconomicsThresholds":
             self.open_economics_thresholds()
+            return
+        if name == "editAnalysisSelection":
+            if self._can_edit_tariffs() and self.last_result.regression_date_column is not None:
+                self.dialog = AnalysisSelectionDialog(self)
+                self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
             return
         actions = {"file": self.choose_file, "raw": self.choose_raw_file,
                    "bookMapping": self.review_book_mapping,

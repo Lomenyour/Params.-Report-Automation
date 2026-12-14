@@ -387,7 +387,7 @@ class BookSetup:
         vna_unit = '°' if canonical_unit(bindings.get('vna', {}).get('unit'))=='°' else '%'
         result=pd.DataFrame(index=values.index)
         for role,row in bindings.items():
-            if role not in ROLES or role in ('gas_density','gas_c_h','gas_q_mass','rpm','fuel_flow','relative_humidity','inlet_pressure_drop','exhaust_pressure','exhaust_temperature'):
+            if role not in ROLES or role in ('gas_density','gas_c_h','gas_q_mass','rpm','relative_humidity','inlet_pressure_drop','exhaust_pressure','exhaust_temperature'):
                 continue
             source=values[row['column']]
             if role=='date': result[role]=pd.to_datetime(source,errors='coerce'); continue
@@ -404,6 +404,7 @@ class BookSetup:
         result=result.reset_index(drop=True)
         result.attrs['inlet_pressure_kind']='absolute' if 'p_nk_pa' in bindings else 'drop'
         result.attrs['vna_unit'] = vna_unit
+        result.attrs['fuel_flow_unit'] = bindings.get('fuel_flow', {}).get('unit', '')
         return result
 
     def audit(self,source):

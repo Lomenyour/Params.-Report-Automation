@@ -114,7 +114,8 @@ def _write_data_blocks(book, plots):
         sheet.merged_cells.add(f"A{offset + 1}:I{offset + 1}")
         sheet.row_dimensions[offset + 1].height = 24
         sheet.row_dimensions[offset + 2].height = 36
-        sheet.append([cell(f"Период {number}: РХ, вариант {result['rank']}", header=True)])
+        sampling = " · пары в 00 минут" if result.get("hourly") else ""
+        sheet.append([cell(f"Период {number}: РХ, вариант {result['rank']}{sampling}", header=True)])
         sheet.append([cell(value, header=True) for value in
             ("Состояние", "Дата", "Nприв, МВт", "Bприв, нм³/ч", "Строка исходного Excel",
              None, "N линии", "Bчист", "Bзагр")])

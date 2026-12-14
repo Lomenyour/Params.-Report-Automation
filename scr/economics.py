@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from degradation_filters import FUEL_MAX as B_MAX, exclusion_mask
+from fuel_selection import AnalysisSelection
 from periods import LOW_POWER
 from time_axis import HALF_HOUR, normalize_half_hour_dates, require_half_hour_grid, require_unique_dates
 from vna_units import (VNA_PERCENT_MAX, dominant_vna_interval, valid_vna, vna_bin_counts,
@@ -142,7 +143,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                         electricity_price_rub_per_mwh, power_threshold=None,
                         vna_data=None, electricity_cost_rub_per_mwh=0.,
                         delta_table=None, nominal_hours=None, *, date_location=None, vna_windows=None,
-                        filters=(), local_thresholds=None):
+                        filters=(), local_thresholds=None, analysis=AnalysisSelection()):
     """Своё окно режима/часы для каждого периода и каждого вида потерь.
 
     power_threshold/nominal_hours оставлены для совместимости вызывающего
@@ -184,8 +185,15 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     margin = electricity_price - electricity_cost
     periods, row_losses, distributions, durations = [], [], [], []
     automatic_thresholds = {}
+    fuel_scoped = analysis.fuel.active or analysis.hourly
+    fuel_dt = 1.0 if analysis.hourly else DT_HOURS
+    gas_windows = (delta_table.attrs.get('vna_windows', vna_windows)
+                   if analysis.fuel.dates.active and delta_table is not None else vna_windows)
+    fuel_periods = set()
     for row in periods_df.itertuples(index=False):
         number = int(row.period)
+        if analysis.fuel.dates.overlaps(row.date_start, row.date_end):
+            fuel_periods.add(number)
         part = combined.loc[_period_mask(combined, number, row)].sort_values('date', kind='stable').copy()
         if part.empty:
             # An accepted period with no observations must not disappear from totals.
@@ -224,7 +232,11 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         temperature_ok = np.isnan(temperature) | ((temperature > T_MIN) & (temperature < T_MAX))
         time_ok = np.isfinite(tau) & (tau >= 0)
         power_quality = working & vna_valid & temperature_ok & time_ok
-        fuel_quality = power_quality & np.isfinite(b) & (b > B_MIN) & (b < B_MAX) & ~fuel_excluded
+        fuel_scope = analysis.fuel.select(part, hourly=analysis.hourly)
+        if fuel_scoped:
+            corrected_flow = _num(part, 'fuel')
+            fuel_scope &= np.isfinite(corrected_flow) & (corrected_flow > 0)
+        fuel_quality = power_quality & np.isfinite(b) & (b > B_MIN) & (b < B_MAX) & ~fuel_excluded & fuel_scope
         # The regression interval and the hours eligible for losses are separate.
         in_interval = np.zeros(len(part), dtype=bool)
         interval_label = 'нет данных'
@@ -240,24 +252,42 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                 in_interval = vna_interval_mask(vna, left, right, unit)
                 interval_label = f'{left:.0f}–{right:.0f} {unit} ({count})'
         k_n, _, n_count = _ols(power[power_quality & in_interval], tau[power_quality & in_interval])
-        k_b, _, b_count = _ols(b[fuel_quality & in_interval], tau[fuel_quality & in_interval])
+        fuel_interval = in_interval
+        fuel_interval_label = interval_label
+        if fuel_scoped:
+            fuel_interval = np.zeros(len(part), dtype=bool)
+            fuel_interval_label = 'нет данных'
+            if number in gas_windows:
+                gas_window = gas_windows[number]
+                if gas_window is not None:
+                    fuel_interval = gas_window.select(vna)
+                    fuel_interval_label = f'{gas_window.label} ({int((fuel_quality & fuel_interval).sum())})'
+            else:
+                gas_interval = dominant_vna_interval(part.loc[fuel_quality])
+                if gas_interval is not None:
+                    left, right, count = gas_interval
+                    fuel_interval = vna_interval_mask(vna, left, right, unit)
+                    fuel_interval_label = f'{left:.0f}–{right:.0f} {unit} ({count})'
+        k_b, _, b_count = _ols(b[fuel_quality & fuel_interval], tau[fuel_quality & fuel_interval])
         thresholds_known = np.isfinite(n_limit) and np.isfinite(vna_limit)
         regime = working & vna_valid & (power >= n_limit) & (vna >= vna_limit)
         n_mask, b_mask = regime & power_quality, regime & fuel_quality
-        n_hours, b_hours = float(n_mask.sum() * DT_HOURS), float(b_mask.sum() * DT_HOURS)
+        n_hours, b_hours = float(n_mask.sum() * DT_HOURS), float(b_mask.sum() * fuel_dt)
+        gas_tau = tau - tau[fuel_quality][0] if fuel_scoped and fuel_quality.any() else tau
 
         def losses(slope, eligible, fuel=False):
             rates = np.zeros(len(part), dtype=float)
-            rates[power_excluded | (fuel_excluded if fuel else False)] = np.nan
+            rates[power_excluded | ((fuel_excluded | ~fuel_scope) if fuel else False)] = np.nan
             # Unavailable observations stay distinguishable from a valid zero.
             rates[~np.isfinite(power) | (working & (~vna_valid | ~time_ok | ~temperature_ok))] = np.nan
             rates[regime & ~eligible] = np.nan
             available = thresholds_known and np.isfinite(slope) and eligible.any()
             if available:
-                rates[eligible] = np.maximum((slope if fuel else -slope) * tau[eligible], 0.)
+                duration = gas_tau if fuel else tau
+                rates[eligible] = np.maximum((slope if fuel else -slope) * duration[eligible], 0.)
                 if fuel:
                     rates[eligible] *= power[eligible]
-                quantity = float(rates[eligible].sum() * DT_HOURS)
+                quantity = float(rates[eligible].sum() * (fuel_dt if fuel else DT_HOURS))
                 status = 'рассчитано'
             else:
                 rates[working if not thresholds_known else regime] = np.nan
@@ -266,6 +296,8 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
 
         n_rates, n_mwh, n_status = losses(k_n, n_mask)
         b_rates, b_nm3, b_status = losses(k_b, b_mask, fuel=True)
+        if number not in fuel_periods:
+            b_status = 'вне выбранных дат'
         n_money, b_money = n_mwh * margin, b_nm3 * price
         quality = dict(rows=len(part), gap_count=int((gaps > step_ns).sum()),
             missing_half_hours=int(np.maximum(gaps // step_ns - 1, 0).sum()),
@@ -283,6 +315,8 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
             'k_Nприв': k_n, 'k_bприв': k_b, 'точек регрессии N': n_count,
             'точек регрессии b': b_count, 'VNA-интервал регрессии': interval_label, 'quality': quality,
         }
+        if fuel_scoped:
+            period['VNA-интервал регрессии газа'] = fuel_interval_label
         periods.append(period)
         for index, date in enumerate(dates):
             row_losses.append(dict(date=date, period=number, tau_hours=float(tau[index]),
@@ -290,12 +324,18 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                 power_eligible=bool(n_mask[index]), fuel_eligible=bool(b_mask[index]),
                 power_loss_rate=float(n_rates[index]), fuel_loss_rate=float(b_rates[index]),
                 power_loss_mwh=float(n_rates[index] * DT_HOURS),
-                fuel_loss_nm3=float(b_rates[index] * DT_HOURS)))
+                fuel_loss_nm3=float(b_rates[index] * fuel_dt)))
 
     total = {'Период': 'ИТОГО'}
     quantities = ('Недовыработка, МВт·ч', 'Недовыработка, руб', 'Перерасход, нм³', 'Перерасход, руб', 'Общие издержки, руб')
-    for key in quantities:
+    for key in quantities[:2]:
         total[key] = _strict_sum([part[key] for part in periods])
+    for key in quantities[2:4]:
+        total[key] = _strict_sum([part[key] for part in periods if part['Период'] in fuel_periods])
+    total['Общие издержки, руб'] = (
+        total['Недовыработка, руб'] + total['Перерасход, руб'] if analysis.fuel.dates.active
+        else _strict_sum([part['Общие издержки, руб'] for part in periods])
+    )
     n_hours = float(sum(part[POWER_HOURS] for part in periods))
     b_hours = float(sum(part[FUEL_HOURS] for part in periods))
     total.update({POWER_HOURS: n_hours, FUEL_HOURS: b_hours,
@@ -309,7 +349,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     ):
         annualized[name] = total[key] * ANNUAL_HOURS / denominator if denominator > 0 else np.nan
     annualized['total_cost_rub'] = annualized['underproduction_rub'] + annualized['fuel_overrun_rub']
-    if delta_table is not None and {'Часы начала', 'Часы конца'} <= set(delta_table.columns):
+    if not analysis.fuel.dates.active and delta_table is not None and {'Часы начала', 'Часы конца'} <= set(delta_table.columns):
         durations = (pd.to_numeric(delta_table['Часы конца'], errors='coerce') -
                      pd.to_numeric(delta_table['Часы начала'], errors='coerce')).tolist()
     total_period_hours = _strict_sum(durations)
@@ -324,6 +364,16 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         {'Период': 'Учтённые часы перерасхода: местные пороги и качество', 'Наработка, ч': b_hours},
     ] if periods else []
     columns = [vna_column if column == 'Порог ВНА, %' else column for column in ECONOMICS_COLUMNS]
+    notes = []
+    if analysis.fuel.active:
+        notes.append(f'Перерасход по достоверному расходу: {analysis.fuel.dates.label}.')
+        for label, value in (('B ≥', analysis.fuel.minimum), ('B ≤', analysis.fuel.maximum)):
+            if value is not None:
+                notes.append(f'{label} {value:g} {combined.attrs.get("fuel_flow_unit") or "(единицы книги)"}.')
+    if analysis.hourly:
+        notes.append('Перерасход по парам B и N в 00 минут, принятая точка представляет 1 ч.')
+    if periods and notes:
+        extras.append({'Период': ' '.join(notes)})
     table = pd.DataFrame(periods + extras).reindex(columns=columns)
     return dict(table=table, annualized=annualized, total_period_hours=total_period_hours,
         annualization_hours={'underproduction': n_hours, 'fuel': b_hours}, periods=periods,
@@ -335,7 +385,8 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         power_threshold=_common_threshold(periods, 'Порог Nприв, МВт'),
         gas_price_rub_per_m3=price, electricity_price_rub_per_mwh=electricity_price,
         electricity_cost_rub_per_mwh=electricity_cost, electricity_margin_rub_per_mwh=margin,
-        method='period_thresholds_half_hour_v2')
+        fuel_analysis_note=' '.join(notes), fuel_sample_hours=fuel_dt,
+        method='period_thresholds_hourly_fuel_v1' if analysis.hourly else 'period_thresholds_half_hour_v2')
 
 
 def print_economics(result):

@@ -1,13 +1,16 @@
 """Shared presentation checks and arrow geometry for GUI and Excel RH charts."""
 import numpy as np
 import pandas as pd
+from fuel_selection import hourly_rows
 
 
 def window_points(values, result, prefix):
     dates = pd.to_datetime(values['date'], errors='coerce')
-    return values.loc[(values['period'] == result['period'])
-        & (dates >= result[f'{prefix}_window_begin'])
-        & (dates <= result[f'{prefix}_window_end'])].sort_values('date', kind='stable').copy()
+    selected = (values['period'] == result['period'])
+    selected &= dates.between(result[f'{prefix}_window_begin'], result[f'{prefix}_window_end'])
+    if result.get('hourly'):
+        selected &= hourly_rows(dates)
+    return values.loc[selected].sort_values('date', kind='stable').copy()
 
 
 def power_bounds(values, result):

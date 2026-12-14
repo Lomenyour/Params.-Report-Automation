@@ -26,8 +26,12 @@ def degradation_preview(snapshot):
     axis = NumericAxis()
     points = plot.points if plot is not None else pd.DataFrame(columns=keys)
     _main_scale(axis, points)
-    lower = pd.Timestamp(chart.periods.date_start.min()).normalize() - pd.DateOffset(months=2)
-    upper = pd.Timestamp(chart.periods.date_end.max()).normalize() + pd.DateOffset(months=2)
+    date_filter = snapshot.analysis_selection.fuel.dates
+    start, end = chart.periods.date_start.min(), chart.periods.date_end.max()
+    if plot is not None and date_filter.active:
+        start, end = plot.points.date.min(), plot.points.date.max()
+    lower = pd.Timestamp(start).normalize() - pd.DateOffset(months=2)
+    upper = pd.Timestamp(end).normalize() + pd.DateOffset(months=2)
     span = (upper - lower).days
     step = next((days for days in (1, 2, 5, 10, 20, 25, 50, 100, 150, 200, 365)
                  if days >= span / 8), 365)
@@ -54,7 +58,7 @@ def degradation_preview(snapshot):
         window = chart.degradation_deltas.attrs.get("vna_windows", {}).get(number) if chart.degradation_deltas is not None else None
         working = (sources["period"].eq(number) if "period" in sources else
                    source_dates.between(period.date_start, period.date_end))
-        vna_rows = working & source_dates.notna() & valid_vna(vna, unit)
+        vna_rows = working & date_filter.select(source_dates) & valid_vna(vna, unit)
         labels = []
         lower_vna, upper_vna = None, None
         if item is not None:

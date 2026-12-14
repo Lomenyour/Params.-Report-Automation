@@ -10,6 +10,7 @@ import pandas as pd
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'scr'),str(ROOT/'tests')]
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from desktop_app import DesktopWindow
 from economics import LocalEconomicsThresholds, POWER_HOURS
@@ -17,7 +18,9 @@ from test_period_economics import fixture,calculate
 from test_vna_regression_modes import fixture as snapshot_fixture
 
 app=QApplication([])
-window=DesktopWindow();window.show()
+window=DesktopWindow()
+window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+window.show()
 errors=[]
 window.page.javaScriptConsoleMessage=lambda level,message,line,source:errors.append(message)
 
@@ -120,7 +123,36 @@ try:
     wait("!document.querySelector('.gtu-dialog') && !document.querySelector('.gtu-data-table').textContent.includes('63.250')")
     assert not c.last_result.local_economics_thresholds
     pd.testing.assert_frame_equal(dict(c.last_result.sections)['Экономика'],dict(original.sections)['Экономика'])
+
+    sample = original.pressure_chart.rh_values
+    paired = sample.assign(fuel_flow=sample.power * sample.fuel_specific,
+                           fuel=sample.power * sample.fuel_specific)
+    c.last_result = replace(original, pressure_chart=replace(
+        original.pressure_chart, rh_values=paired, degradation_values=paired))
+    c.chart_tabs.select('rh')
+    analysis_button = 'document.querySelector(\'[data-action="editAnalysisSelection"]\')'
+    wait(f'{analysis_button} && !{analysis_button}.disabled')
+    js(f'{analysis_button}.click()')
+    wait("document.querySelector('.gtu-dialog')?.dataset.kind==='analysisSelection'")
+    assert js("document.querySelector('[name=hourly]').checked===false")
+    js("""document.querySelector('[name=fuel_end]').value='2026-01-01';
+    document.querySelector('[name=rh_end]').value='2026-01-01';
+    document.querySelector('[name=minimum]').value='1000';
+    document.querySelector('[name=hourly]').checked=true;
+    document.querySelector('.gtu-dialog .gtu-primary').click()""")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table').textContent.includes('пригодных окон')")
+    assert c.last_result.analysis_selection.hourly
+    assert c.last_result.analysis_selection.fuel.minimum==1000.
+    c.chart_tabs.select('economics')
+    wait("document.querySelector('.gtu-data-table').textContent.includes('точка представляет 1 ч')")
+    js(f'{analysis_button}.click()')
+    wait("document.querySelector('.gtu-dialog')?.dataset.kind==='analysisSelection'")
+    js("""[...document.querySelectorAll('.gtu-dialog button')]
+      .find(button => button.textContent==='Вернуть полный расчёт').click();
+    document.querySelector('.gtu-dialog .gtu-primary').click()""")
+    wait("!document.querySelector('.gtu-dialog') && !document.querySelector('.gtu-data-table').textContent.includes('точка представляет 1 ч')")
+    assert not c.last_result.analysis_selection.active
     assert not errors,errors
-    print('PASS: economy table, local threshold editor, automatic hints, validation, manual recalculation, 105% and automatic reset')
+    print('PASS: economy table, local thresholds, analysis selection from empty RH and reset')
 finally:
     window.close();app.processEvents()

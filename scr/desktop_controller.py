@@ -38,6 +38,7 @@ from degradation_preview import degradation_preview
 from economics import LocalEconomicsThresholds
 from fuel_selection import AnalysisSelection
 from pressure_probe import pressure_probe_payload
+from rh_display import rh_preview
 from time_axis import DateValidationError
 from vna_regression import VNARegressionChoice
 from vna_units import vna_unit
@@ -521,7 +522,7 @@ class DesktopController(QObject):
         self._snapshot_events = PreviewEvents(self)
         self._snapshot_events.completed.connect(self._finish_snapshot_update)
         self._snapshot_job = None
-        self._degradation_revision = 0
+        self._degradation_revision = self._rh_revision = 0
         self.dialog, self.period_request = None, None
         self.messages, self.files = Messages(window), FileDialogs(window)
         replacements = {"filedialog": self.files, "messagebox": self.messages,
@@ -530,6 +531,8 @@ class DesktopController(QObject):
         replacements['BookMappingDialog']=BookMappingDialog
         replacements['BookCorrectionsDialog']=BookCorrectionsDialog
         replacements['read_layout']=self._read_layout
+        # Qt builds an interactive RH view from the snapshot.
+        replacements['plot_selected_windows'] = lambda *_args, **_kwargs: None
         for name in WORKFLOW_METHODS:
             descriptor = inspect.getattr_static(workflow.CalculationApp, name)
             static = isinstance(descriptor, staticmethod)
@@ -768,17 +771,7 @@ class DesktopController(QObject):
             return
         self._show_table("delta", updated.pressure_chart.degradation_deltas)
         if updated.pressure_chart.rh_results is not result["snapshot"].pressure_chart.rh_results:
-            chart = updated.pressure_chart
-            figure = (workflow.plot_selected_windows(chart.rh_values, chart.rh_results, show=False)
-                      if chart.rh_results else None)
-            if figure is None:
-                old = self.figures.pop("rh", None)
-                if old is not None:
-                    workflow.plt.close(old)
-                self.set_view("rh", {"type": "table", "columns": ["РХ"],
-                                     "rows": [["Недостаточно пригодных окон"]]})
-            else:
-                self._show_figure("rh", figure)
+            self._show_rh()
         self._append_log("\nПересчитаны регрессии деградации и экономики.\n" +
                          updated.vna_regression_summary.to_string(index=False) + "\n")
 
@@ -855,6 +848,29 @@ class DesktopController(QObject):
         if key == "pressure":
             payload["probe"] = pressure_probe_payload(figure)
         self.set_view(key, payload)
+
+    def _show_rh(self, _figure=None):
+        chart = self.last_result.pressure_chart
+        self._rh_revision += 1
+        if chart is None:
+            return
+        self.set_view("rh", {"type": "rh", "revision": self._rh_revision,
+                             "periods": rh_preview(chart.rh_values, chart.rh_results, chart.rh_display),
+                             "display": chart.rh_display.payload()})
+
+    def _set_rh_display(self, payload):
+        view = self.views.get("rh")
+        if (view is None or self.last_result is None or self.calculation_running or self.export_running or
+                payload.get("revision") != view["revision"]):
+            return
+        try:
+            self.last_result = self.last_result.with_rh_display(
+                payload.get("period"), payload.get("rank"),
+                prefix=payload.get("prefix"), bounds=payload.get("bounds"))
+        except (ValueError, OverflowError) as error:
+            self.messages.showerror("Отображение РХ", str(error))
+            return
+        view["display"] = self.last_result.pressure_chart.rh_display.payload()
 
     def _table(self, table, key=""):
         if table is None or table.empty:
@@ -1144,6 +1160,9 @@ class DesktopController(QObject):
             return
         if name == "degradationFilter":
             self._apply_degradation_filter(payload)
+            return
+        if name == "rhDisplay":
+            self._set_rh_display(payload)
             return
         if name == "editTariffs":
             self.open_tariffs()

@@ -45,6 +45,19 @@ class RHToleranceStepsTest(unittest.TestCase):
         self.assertEqual([a['candidate_count'] for a in attempts],[1,2])
         self.assertEqual([a['preferred'] for a in attempts],[False,True])
 
+    def test_display_keeps_three_preferred_pairs_from_the_first_successful_step(self):
+        pool = self.pairs((200.,6400.), (201.,6500.), (202.,6500.), (203.,6500.),
+                          (204.,6500.), (211.,6500.))
+        default, default_attempts = select_rh_pair_steps(pool)
+        variants, attempts = select_rh_pair_steps(pool, limit=3)
+        pd.testing.assert_frame_equal(variants.iloc[:1], default)
+        self.assertEqual([2, 3, 4], variants["rank"].tolist())
+        self.assertEqual(["END_002", "END_003", "END_004"], variants["end_id"].tolist())
+        self.assertEqual(attempts, default_attempts)
+        self.assertEqual([5], [step["k_tolerance_percent"] for step in attempts])
+        fallback, _ = select_rh_pair_steps(self.pairs((200.,6400.), (215.,6500.)), limit=3)
+        self.assertEqual(["END_001"], fallback["end_id"].tolist())
+
     def test_seven_is_tried_after_two_failed_line_checks(self):
         chosen,attempts = self.choose((199.,6400.),(188.,6400.),(213.,6400.))
         self.assertEqual(chosen.end_id,'END_003')

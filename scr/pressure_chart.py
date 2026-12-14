@@ -1,7 +1,7 @@
 """Редактируемая Excel-диаграмма перепадов и таблицы граничных точек."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -36,6 +36,7 @@ from compressor_degradation_chart import (
     prepare_compressor_plots,
 )
 from rh_chart import prepare_rh_plots, add_rh_charts
+from rh_display import RHDisplay
 from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
 from vna_units import vna_unit
 
@@ -68,6 +69,7 @@ class PressureChartData:
     compressor_pair_ranks_by_algorithm: dict[int, dict[int, int]] | None = None
     period_events: tuple[PeriodEvent, ...] = ()
     degradation_filters: tuple = ()
+    rh_display: RHDisplay = field(default_factory=RHDisplay)
 
 
 def _number(frame, key):
@@ -327,7 +329,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
         source.degradation_values, source.periods, source.vna_top10,
         source.compressor_pair_ranks,
     ) if source.vna_top10 else []
-    rh_plots = prepare_rh_plots(source.rh_values, source.rh_results)
+    rh_plots = prepare_rh_plots(source.rh_values, source.rh_results, ranks=source.rh_display.ranks)
     if frame.empty or not keys:
         plot = prepare_degradation_plot(
             source.degradation_values, source.periods,
@@ -346,7 +348,8 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
         for row, row_cells in compressor_cells.items():
             cells.setdefault(row, {}).update(row_cells)
         visible_bottom = max(visible_bottom, compressor_bottom)
-        rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3, two_columns=False)
+        rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3, two_columns=False,
+                                           display=source.rh_display)
         for row, row_cells in rh_cells.items():
             cells.setdefault(row, {}).update(row_cells)
         if rh_plots:
@@ -530,7 +533,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     for row, row_cells in compressor_cells.items():
         table_cells.setdefault(row, {}).update(row_cells)
     visible_bottom = max(visible_bottom, compressor_bottom)
-    rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3,
+    rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3, display=source.rh_display,
                                      two_columns=degradation_plot is not None)
     for row, row_cells in rh_cells.items():
         table_cells.setdefault(row, {}).update(row_cells)

@@ -523,3 +523,34 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 .gtu-degradation-legend { justify-content: center; margin: 8px 0 4px; }
 .gtu-degradation-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .gtu-degradation-legend i { width: 7px; height: 7px; border-radius: 50%; }
+
+#desktop .gtu-rh-pickers, #desktop .gtu-rh-lines, #desktop .gtu-rh-bounds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+#desktop .gtu-rh-pickers {
+  display: grid;
+  grid-template-columns: minmax(85px, 112px) minmax(0, 404px);
+  margin-bottom: 9px;
+}
+#desktop .gtu-rh-picker { display: grid; gap: 4px; min-width: 0; }
+#desktop .gtu-rh-picker select { width: 100%; }
+#desktop .gtu-rh-toolbar { margin-bottom: 8px; }
+#desktop .gtu-rh-toolbar .gtu-action { min-height: 31px; }
+#desktop .gtu-rh-line { display: inline-flex; align-items: center; gap: 7px; min-height: 31px; }
+#desktop .gtu-rh-line[aria-pressed="true"] { background: var(--gtu-soft-accent); border-color: var(--gtu-blue); }
+#desktop .gtu-rh-fit { margin-inline-start: auto; }
+.gtu-rh-chip { width: 9px; height: 9px; border-radius: 50%; }
+.gtu-rh-count { color: var(--gtu-sub); font-variant-numeric: tabular-nums; }
+#desktop .gtu-rh-bounds { margin-top: 8px; align-items: center; }
+#desktop .gtu-rh-bound { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+#desktop .gtu-rh-bound input { width: 72px; min-height: 31px; padding-block: 3px; }
+#desktop .gtu-rh-hint { margin: 5px 0 0; }
+#desktop .gtu-rh-stage { overflow-x: auto; border: 1px solid var(--gtu-line); border-radius: 6px; background: #fff; }
+#desktop .gtu-rh-chart { display: block; width: 100%; min-width: 480px; max-width: 1180px; height: auto; margin: 0 auto; }
+#desktop .gtu-rh-chart text { fill: #1c2430; font-family: Cambria, Georgia, serif; font-size: 16px; }
+#desktop .gtu-rh-chart .gtu-rh-axis { font-size: 20px; }
+.gtu-rh-line-hit { cursor: pointer; }
+.gtu-rh-band-hit { cursor: ns-resize; touch-action: none; }

@@ -1624,7 +1624,7 @@ class CalculationApp(tk.Tk):
         self._show_top10_tables(results.get("vna_results", []))
         self._show_table("delta", results.get("delta_table"))
         self._show_table("economics", results.get("economics_table"))
-        self._show_figure("rh", results.get("rh_figure"))
+        self._show_rh(results.get("rh_figure"))
         snapshot = self.last_result
         if snapshot.station_tariffs is not None:
             try:
@@ -1634,6 +1634,9 @@ class CalculationApp(tk.Tk):
                 self._append_log(f'Расчёт завершён, но тарифы не сохранены: {error}\n')
                 messagebox.showwarning('Тарифы не сохранены',
                     f'Результаты расчёта доступны, но сохранить тарифы не удалось.\n{error}', parent=self)
+
+    def _show_rh(self, figure):
+        self._show_figure("rh", figure)
 
     def generate_excel_report(self):
         self._start_export("Excel")

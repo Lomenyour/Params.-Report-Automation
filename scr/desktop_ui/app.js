@@ -31,6 +31,8 @@
   const views = {}, zoom = {}, scrolls = {};
   let degradationMode = 'graphs', degradationEditor = null;
   const degradationSelection = {};
+  let rhEditor = null;
+  const rhSelection = {};
   let backend = null, model = null, selected = 'pressure', dialogPayload = null;
   let pressureProbeX = null;
 
@@ -298,7 +300,7 @@
       action.disabled = !model?.canEditTariffs;
       heading.append(action);
     }
-    degradationEditor = null;
+    degradationEditor = rhEditor = null;
     const viewport = element('div', 'gtu-view-viewport');
     viewport.dataset.scrollKey = selected === 'top10' ? `top10:${data.algorithm || 1}:${data.mode || 'table'}` : selected;
     panel.replaceChildren(heading, viewport);
@@ -417,6 +419,9 @@
         });
         viewport.querySelectorAll('select').forEach(select => GtuChoiceField.enhanceSelect(select,{root}));
       } else viewport.append(element('p','gtu-caption','Нет точек в выбранных режимах ВНА.'));
+    } else if (data.type === 'rh') {
+      rhEditor = GtuRH.mount(viewport, data, {send, selection:rhSelection,
+        busy:Boolean(model?.running || model?.exporting)});
     } else if (data.type === 'figure') {
       const hasProbe = selected === 'pressure' && data.probe;
       if (hasProbe) heading.classList.add('gtu-pressure-head');
@@ -498,6 +503,7 @@
   function applyState(next) {
     model = next;
     degradationEditor?.setBusy(Boolean(model.running || model.exporting));
+    rhEditor?.setBusy(Boolean(model.running || model.exporting));
     root.querySelectorAll('[data-compressor-pair]').forEach(node => { node.disabled = Boolean(model.running || model.exporting); });
     root.querySelectorAll('[data-compressor-algorithm]').forEach(node=>{node.disabled=Boolean(model.running || model.exporting);});
     root.querySelectorAll('[data-control]').forEach(node => {

@@ -15,7 +15,9 @@ from openpyxl import Workbook, load_workbook
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scr"))
 from RH_raschet import select_rh_variants, select_rh_pair, plot_selected_windows
 from rh_chart import prepare_rh_plots, add_rh_charts
-from rh_display import power_bounds, dirty_above_clean, parallel_state_arrows
+from rh_display import power_bounds, dirty_above_clean, parallel_state_arrows, rh_preview
+from calculation_snapshot import CalculationSnapshot
+from pressure_chart import PressureChartData, write_pressure_sheet
 
 
 class RHSingleChartTest(unittest.TestCase):
@@ -226,6 +228,66 @@ class RHSingleChartTest(unittest.TestCase):
         self.assertEqual(chart.anchor.to.col - chart.anchor._from.col, 14)
         self.assertEqual(chart.anchor.to.row - chart.anchor._from.row, 33)
         self.assertEqual(chart.anchor.editAs, "twoCell")
+        pd.testing.assert_frame_equal(values, original)
+
+    def test_visual_selection_filters_exported_markers_without_refitting_or_changing_axes(self):
+        values = self.values()
+        values["fuel"] += np.tile([-120., -20., 20., 120.], 24)
+        original = values.copy(deep=True)
+        first = self.candidate(1, 201.)
+        chosen = self.candidate(2, 201.)
+        rows = [first, chosen]
+        source = PressureChartData(values, pd.DataFrame(), None, rh_values=values, rh_results=rows)
+        snapshot = CalculationSnapshot(None, [], source, {}, (), "")
+        updated = (snapshot.with_rh_display(1, 2)
+                   .with_rh_display(1, 2, prefix="start", bounds=(-20, 20))
+                   .with_rh_display(1, 2, prefix="end", bounds=(0, 0)))
+        display = updated.pressure_chart.rh_display
+        self.assertIs(updated.pressure_chart.rh_results, rows)
+        self.assertIs(updated.sections, snapshot.sections)
+        self.assertIs(updated.report_data, snapshot.report_data)
+        self.assertEqual(snapshot.pressure_chart.rh_display.ranks, {})
+        saved_choice = updated.with_rh_display(1, 1).with_rh_display(1, 2)
+        self.assertEqual(saved_choice.pressure_chart.rh_display, display)
+        reset = updated.with_rh_display(1, 2, prefix="start").pressure_chart.rh_display
+        self.assertEqual(reset.bands, {(1, 2, "end"): (0., 0.)})
+        for bounds in ((20, 40), (None, 20), (0, float("inf"))):
+            with self.assertRaises(ValueError):
+                snapshot.with_rh_display(1, 2, prefix="start", bounds=bounds)
+
+        variants = rh_preview(values, rows, display)
+        preview = variants[0]["variants"][1]
+        self.assertEqual(variants[0]["selected_rank"], 2)
+        self.assertEqual([v["rank"] for v in variants[0]["variants"]], [1, 2])
+        self.assertEqual(len(preview["series"]["start"]["points"]), 48)
+        plot = prepare_rh_plots(values, rows, ranks=display.ranks)[0]
+        self.assertIs(plot.result, chosen)
+        self.assertEqual(plot.visible("start", display).residual.tolist(), [-20., 20.] * 12)
+        self.assertTrue(plot.visible("end", display).empty)
+
+        book = Workbook(write_only=True)
+        write_pressure_sheet(book, {}, 1, len(values), updated.pressure_chart)
+        output = io.BytesIO()
+        book.save(output)
+        output.seek(0)
+        saved = load_workbook(output)
+        chart = saved["Графики"]._charts[0]
+        data = saved["Данные РХ"]
+        self.assertIn("вариант 2", data["A1"].value)
+        self.assertEqual([data[f"E{row}"].value for row in range(3, 99)], list(values.excel_row))
+        self.assertEqual([chart.series[i].yVal.numRef.numCache.ptCount for i in range(4)], [24, 0, 100, 100])
+        self.assertEqual(chart.series[0].yVal.numRef.f, "'Данные РХ'!$K$3:$K$26")
+        self.assertIsNone(data["K27"].value)
+        np.testing.assert_allclose([p.v for p in chart.series[0].yVal.numRef.numCache.pt],
+                                   plot.visible("start", display).fuel)
+        for prefix, series in zip(("start", "end"), chart.series[2:4]):
+            x_endpoints = [series.xVal.numRef.numCache.pt[i].v for i in (0, -1)]
+            y_endpoints = [series.yVal.numRef.numCache.pt[i].v for i in (0, -1)]
+            self.assertEqual(tuple(x_endpoints), plot.segment)
+            np.testing.assert_allclose(y_endpoints, chosen[f"k_{prefix}"] * np.array(x_endpoints)
+                                       + chosen[f"b_{prefix}"])
+        for axis, expected in zip((chart.x_axis, chart.y_axis), (preview["x_axis"], preview["y_axis"])):
+            self.assertEqual((axis.scaling.min, axis.scaling.max, axis.majorUnit), expected)
         pd.testing.assert_frame_equal(values, original)
 
     def test_three_periods_share_sheet_without_crossing_data_or_curve_ranges(self):

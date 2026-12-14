@@ -8,6 +8,7 @@ from numbers import Integral
 from typing import Any, TYPE_CHECKING
 
 from fuel_selection import AnalysisSelection
+from rh_display import RHDisplay
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -90,6 +91,16 @@ class CalculationSnapshot:
         return self._with_regression_selection(
             self.vna_regression_choices, getattr(self.pressure_chart, "degradation_filters", ()),
             analysis=selection)
+
+    def with_rh_display(self, period, rank, *, prefix=None, bounds=None) -> CalculationSnapshot:
+        chart = self.pressure_chart
+        if (type(period) is not int or type(rank) is not int or chart is None or
+                not any(row["period"] == period and row["rank"] == rank for row in chart.rh_results or ())):
+            raise ValueError("Выберите рассчитанный вариант РХ.")
+        display = chart.rh_display.updated(period, rank, prefix, bounds)
+        if display == chart.rh_display:
+            return self
+        return replace(self, pressure_chart=replace(chart, rh_display=display))
 
     def with_degradation_filter(self, period, metric, bounds) -> CalculationSnapshot:
         from degradation_chart import prepare_degradation_plot
@@ -193,7 +204,8 @@ class CalculationSnapshot:
         return replace(
             self, data=data, sections=sections,
             pressure_chart=replace(chart, degradation_deltas=delta, degradation_filters=filters,
-                                   rh_results=rh_results),
+                                   rh_results=rh_results,
+                                   rh_display=chart.rh_display if rh_results is chart.rh_results else RHDisplay()),
             report_data=report_data,
             vna_regression_summary=summary, vna_regression_choices=choices,
             automatic_economics_thresholds=economics["automatic_thresholds"],

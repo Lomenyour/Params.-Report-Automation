@@ -1,7 +1,4 @@
-"""Одна нативная расходная характеристика на период из существующих кандидатов."""
-from dataclasses import dataclass
-import math
-
+"""Одна нативная расходная характеристика на период по выбору в приложении."""
 import numpy as np
 import pandas as pd
 from openpyxl.cell import WriteOnlyCell
@@ -18,15 +15,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 
 from chart_text import rich_text, label_series, fitted_label_layout
 from chart_layout import cell_anchor, cell_size_points
-from RH_raschet import select_rh_variants, rh_equation
-from rh_display import window_points, parallel_state_arrows
-
-
-@dataclass
-class RHPlot:
-    result: dict
-    start: pd.DataFrame
-    end: pd.DataFrame
+from RH_raschet import select_rh_variants
+from rh_display import RHDisplay, RH_PREFIXES, prepare_rh_plot, rh_equation, parallel_state_arrows
 
 
 def _arrow(start, end, color):
@@ -39,32 +29,15 @@ def _arrow(start, end, color):
     return series
 
 
-def prepare_rh_plots(values, results):
+def prepare_rh_plots(values, results, *, ranks=None):
     if values is None or values.empty or not results:
         return []
     plots = []
-    for result in select_rh_variants(results, values):
-        parts = []
-        for prefix in ("start", "end"):
-            part = window_points(values, result, prefix)
-            if part.empty:
-                break
-            for key in ("power", "fuel"):
-                part[key] = pd.to_numeric(part[key], errors="coerce")
-                if not np.isfinite(part[key]).all():
-                    raise ValueError(f"Период {result['period']}: недопустимые данные РХ в {prefix}.")
-            parts.append(part)
-        if len(parts) == 2:
-            plots.append(RHPlot(result, *parts))
+    for result in select_rh_variants(results, values, ranks=ranks):
+        plot = prepare_rh_plot(values, result)
+        if plot is not None:
+            plots.append(plot)
     return plots
-
-
-def _bounds(values):
-    low, high = float(np.min(values)), float(np.max(values))
-    span = max(high - low, max(abs(low), abs(high)) * .01, .1)
-    magnitude = 10 ** math.floor(math.log10(span / 6))
-    step = next(unit * magnitude for unit in (1, 2, 5, 10) if unit * magnitude >= span / 6)
-    return math.floor((low - .1 * span) / step) * step, math.ceil((high + .1 * span) / step) * step, step
 
 
 def _series(sheet, x_column, y_column, first, last, x_values, y_values, title, color, line=False):
@@ -85,11 +58,11 @@ def _series(sheet, x_column, y_column, first, last, x_values, y_values, title, c
     return series
 
 
-def _write_data_blocks(book, plots):
+def _write_data_blocks(book, plots, display):
     sheet = book.create_sheet("Данные РХ")
     sheet.freeze_panes = "A3"
     sheet.sheet_view.showGridLines = False
-    for column in ("A", "B", "C", "D", "E", "G", "H", "I"):
+    for column in ("A", "B", "C", "D", "E", "G", "H", "I", "J", "K"):
         sheet.column_dimensions[column].width = 25
     blocks, offset = {}, 0
 
@@ -111,46 +84,54 @@ def _write_data_blocks(book, plots):
         result = plot.result
         number = int(result["period"])
         first = offset + 3
-        sheet.merged_cells.add(f"A{offset + 1}:I{offset + 1}")
+        filtered = any((number, result["rank"], prefix) in display.bands for prefix in RH_PREFIXES)
+        start, end = (plot.visible(prefix, display) for prefix in RH_PREFIXES)
+        visible = pd.concat([start, end], ignore_index=True)
+        last_column = "K" if filtered else "I"
+        sheet.merged_cells.add(f"A{offset + 1}:{last_column}{offset + 1}")
         sheet.row_dimensions[offset + 1].height = 24
         sheet.row_dimensions[offset + 2].height = 36
         sampling = " · пары в 00 минут" if result.get("hourly") else ""
         sheet.append([cell(f"Период {number}: РХ, вариант {result['rank']}{sampling}", header=True)])
-        sheet.append([cell(value, header=True) for value in
-            ("Состояние", "Дата", "Nприв, МВт", "Bприв, нм³/ч", "Строка исходного Excel",
-             None, "N линии", "Bчист", "Bзагр")])
+        headers = ["Состояние", "Дата", "Nприв, МВт", "Bприв, нм³/ч", "Строка исходного Excel",
+                   None, "N линии", "Bчист", "Bзагр"]
+        if filtered:
+            headers += ["Nприв на графике, МВт", "Bприв на графике, нм³/ч"]
+        sheet.append([cell(value, header=True) for value in headers])
         combined = pd.concat([plot.start, plot.end], ignore_index=True)
-        x = np.linspace(combined.power.min(), combined.power.max(), 100)
+        x = np.linspace(*plot.segment, 100)
         clean = result["k_start"] * x + result["b_start"]
         dirty = result["k_end"] * x + result["b_end"]
-        length = max(len(combined), len(x))
+        length = max(len(combined) + int(filtered), len(x))
         for i in range(length):
-            row = [None] * 9
+            row = [None] * len(headers)
             if i < len(combined):
                 point = combined.iloc[i]
                 row[:5] = ["Условно-чистое" if i < len(plot.start) else "Условно-загрязнённое",
                     pd.Timestamp(point["date"]), float(point.power), float(point.fuel),
                     int(point.excel_row) if "excel_row" in point and pd.notna(point.excel_row) else None]
             if i < len(x):
-                row[6:] = [float(x[i]), float(clean[i]), float(dirty[i])]
+                row[6:9] = [float(x[i]), float(clean[i]), float(dirty[i])]
+            if filtered and i < len(visible):
+                row[9:11] = [float(visible.iloc[i].power), float(visible.iloc[i].fuel)]
             sheet.append([cell(value) for value in row])
-        blocks[number] = (first, combined, x, clean, dirty)
+        blocks[number] = (first, filtered, start, end, x, clean, dirty)
         sheet.append([])
         sheet.append([])
         offset += length + 4
     return sheet, blocks
 
 
-def add_rh_charts(sheet, plots, start_row, *, two_columns=True):
+def add_rh_charts(sheet, plots, start_row, *, two_columns=True, display=None):
     cells = {}
     bottom = start_row
     if not plots:
         return cells, bottom
-    data_sheet, blocks = _write_data_blocks(sheet.parent, plots)
+    data_sheet, blocks = _write_data_blocks(sheet.parent, plots, display or RHDisplay())
     for index, plot in enumerate(plots):
         result = plot.result
         number = int(result["period"])
-        first_data, combined, x, clean, dirty = blocks[number]
+        first_data, filtered, start, end, x, clean, dirty = blocks[number]
 
         column = 1 + (index % 2) * 16 if two_columns else 1
         top = start_row + (index // 2 if two_columns else index) * 38
@@ -160,6 +141,7 @@ def add_rh_charts(sheet, plots, start_row, *, two_columns=True):
         chart = ScatterChart()
         chart.title = None
         chart.scatterStyle = "lineMarker"
+        chart.display_blanks = "gap"
         chart.graphical_properties = GraphicalProperties(solidFill="FFFFFF", ln=LineProperties(noFill=True))
         for axis, title in ((chart.x_axis, "Приведённая мощность, МВт"),
                             (chart.y_axis, "Приведённый расход газа в КС ГТУ, нм³/ч")):
@@ -171,8 +153,8 @@ def add_rh_charts(sheet, plots, start_row, *, two_columns=True):
             axis.numFmt = "0" if axis is chart.y_axis else "0.0"
             axis.majorGridlines = ChartLines(spPr=GraphicalProperties(ln=LineProperties(solidFill="808080", w=9525)))
             axis.minorGridlines = ChartLines(spPr=GraphicalProperties(ln=LineProperties(solidFill="C0C0C0", w=4762)))
-        chart.x_axis.scaling.min, chart.x_axis.scaling.max, chart.x_axis.majorUnit = _bounds(x)
-        chart.y_axis.scaling.min, chart.y_axis.scaling.max, chart.y_axis.majorUnit = _bounds(np.r_[combined.fuel, clean, dirty])
+        chart.x_axis.scaling.min, chart.x_axis.scaling.max, chart.x_axis.majorUnit = plot.x_axis
+        chart.y_axis.scaling.min, chart.y_axis.scaling.max, chart.y_axis.majorUnit = plot.y_axis
         chart.x_axis.minorUnit = chart.x_axis.majorUnit / 5
         chart.y_axis.minorUnit = chart.y_axis.majorUnit / 5
         chart.x_axis.tickLblPos = "low"
@@ -182,9 +164,12 @@ def add_rh_charts(sheet, plots, start_row, *, two_columns=True):
         chart.legend.layout = Layout(manualLayout=ManualLayout(xMode="edge", yMode="edge", x=.1, y=.94, w=.8, h=.05))
         chart.layout = Layout(manualLayout=ManualLayout(layoutTarget="inner", xMode="edge", yMode="edge",
                                                        x=.16, y=.04, w=.79, h=.79))
-        for part, first, title, color in ((plot.start, first_data, "Условно-чистая", "4472C4"),
-                (plot.end, len(plot.start) + first_data, "Условно-загрязнённая", "C00000")):
-            chart.series.append(_series(data_sheet, 3, 4, first, first + len(part) - 1,
+        x_column, y_column = (10, 11) if filtered else (3, 4)
+        for part, first, title, color in ((start, first_data, "Условно-чистая", "4472C4"),
+                (end, len(start) + first_data, "Условно-загрязнённая", "C00000")):
+            if part.empty:
+                first = first_data + len(start) + len(end)  # A blank pair keeps the legend for an empty series.
+            chart.series.append(_series(data_sheet, x_column, y_column, first, first + max(1, len(part)) - 1,
                                         part.power, part.fuel, title, color))
         chart.series.append(_series(data_sheet, 7, 8, first_data, first_data + len(x) - 1,
                                     x, clean, "Линия чистая", "4472C4", True))

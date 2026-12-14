@@ -21,6 +21,7 @@ from pressure_probe import attach_pressure_probe
 from chart_text import apply_figure_font
 from degradation_filters import quality_values
 from fuel_selection import FuelFilter, hourly_rows
+from rh_display import rh_equation
 from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
 from periods import (
     LOW_POWER,
@@ -378,7 +379,7 @@ def find_pairs(start_windows, end_windows, k_tolerance=K_TOLERANCE):
     return rank_rh_pairs(build_rh_pairs(start_windows, end_windows), k_tolerance)
 
 
-def select_rh_pair(top_candidates, admissible):
+def select_rh_pair(top_candidates, admissible, *, limit=1):
     """Choose before truncation; retain the rank in the original sorted pool."""
     from rh_display import dirty_above_clean
 
@@ -389,23 +390,23 @@ def select_rh_pair(top_candidates, admissible):
     if not admissible.empty:
         positions = np.flatnonzero(dirty_above_clean(
             admissible, (admissible["power_min"], admissible["power_max"])))
-    position = int(positions[0]) if len(positions) else 0
-    selected = candidates.iloc[[position]].copy()
-    selected["rank"] = position + 1
+    selection = positions[:limit] if len(positions) else np.array([0])
+    selected = candidates.iloc[selection].copy()
+    selected["rank"] = selection + 1
     selected["candidate_count"] = len(admissible)
     selected["preferred"] = bool(len(positions))
     selected["status"] = top_candidates["status"].iloc[0]
     return selected
 
 
-def select_rh_pair_steps(pairs_df):
+def select_rh_pair_steps(pairs_df, *, limit=1):
     """Try k=5/6/7%, stop at the first successful level, keep the old fallback."""
     attempts = []
     fallback = None
     for k_tolerance in K_TOLERANCE_STEPS:
         k_percent = int(round(k_tolerance * 100))
         top, admissible = rank_rh_pairs(pairs_df, k_tolerance)
-        chosen = select_rh_pair(top, admissible)
+        chosen = select_rh_pair(top, admissible, limit=limit)
         chosen["k_tolerance_percent"] = k_percent
         chosen["b_tolerance_percent"] = B_TOLERANCE * 100
         preferred = not chosen.empty and bool(chosen.iloc[0]["preferred"])
@@ -1356,7 +1357,8 @@ def calculate_rh_windows(df, *, selection=None):
         all_windows.append(start_windows)
         all_windows.append(end_windows)
 
-        selected, attempts = select_rh_pair_steps(build_rh_pairs(start_windows, end_windows))
+        selected, attempts = select_rh_pair_steps(build_rh_pairs(start_windows, end_windows),
+                                                  limit=TOP_N_EXPORT)
 
         if selected.empty:
             print("  Не удалось подобрать пару")
@@ -1505,24 +1507,23 @@ PLOT_CELL_W = 9.0      # ширина одной ячейки, дюймов, д�
 PLOT_CELL_H = 6.0      # высота одной ячейки, дюймов
 
 
-def select_rh_variants(results, values=None):
-    """Общий GUI/Excel выбор: END не ниже START на всём участке, иначе первый."""
+def select_rh_variants(results, values=None, *, ranks=None):
+    """Use the per-period choice, with the ranked default and legacy candidate support."""
     from rh_display import dirty_above_clean, power_bounds
     groups = {}
     for result in results:
         groups.setdefault(result["period"], []).append(result)
     selected = []
-    for candidates in groups.values():
-        chosen = next((row for row in candidates
-                       if dirty_above_clean(row, power_bounds(values, row))), candidates[0])
+    for period, candidates in groups.items():
+        rank = (ranks or {}).get(period)
+        chosen = next((row for row in candidates if row["rank"] == rank), None)
+        if chosen is None:
+            chosen = candidates[0]
+            if "preferred" not in chosen:
+                chosen = next((row for row in candidates
+                               if dirty_above_clean(row, power_bounds(values, row))), chosen)
         selected.append(chosen)
     return selected
-
-
-def rh_equation(name, slope, intercept):
-    k = f"{slope:.10f}".replace(".", ",")
-    b = f"{abs(intercept):.10f}".replace(".", ",")
-    return f"{name} = {k} · Nприв {'+' if intercept >= 0 else '−'} {b}"
 
 
 def plot_selected_windows(df, results, show=True):

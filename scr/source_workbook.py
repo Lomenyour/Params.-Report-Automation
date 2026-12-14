@@ -18,6 +18,7 @@ from openpyxl.utils import column_index_from_string
 
 from data_assembly import assemble_sensor_data
 from time_axis import book_date_location, normalize_half_hour_dates, require_half_hour_grid, require_unique_dates
+from workbook_corrections import POWER_FACTOR_CORRECTION
 from workbook_profile import read_layout
 
 
@@ -108,9 +109,13 @@ def prepare_source_update(book, source, sheet, mappings, *, setup, station_id, u
     # Excel receives only mapped channels. Existing raw/derived columns outside
     # this set are never replaced by the merged frame's synthetic hour counter.
     metadata = {row['column']: row for row in setup.columns}
+    # Excel extends formulas separately. Carry a numeric cosφ correction only
+    # when confirmation established the constant over the full dated column.
     carry = [column_index_from_string(column) for column, row in metadata.items()
              if (row.get('kind') == 'computed' or row.get('role') in
                  ('gas_density', 'gas_c_h', 'gas_q_mass', 'q_lower'))
+             and (row.get('role') != POWER_FACTOR_CORRECTION or
+                  setup.recipes.get(column, {}).get('constant_value'))
              and column not in columns and row.get('role') not in ('date', 'hours_input')]
     return dict(input=str(book), source=str(source), input_stamp=[stat.st_mtime_ns, stat.st_size],
                 source_stamp=[source_stat.st_mtime_ns, source_stat.st_size],

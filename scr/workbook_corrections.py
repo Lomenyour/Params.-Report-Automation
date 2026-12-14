@@ -2,6 +2,8 @@
 import re
 
 
+POWER_FACTOR_CORRECTION = 'correction_power_factor_power'
+
 _FACTORS = (
     ('temperature', 'температуры', ('t',)),
     ('atmospheric_pressure', 'атмосферного давления', ('p',)),
@@ -18,6 +20,7 @@ CORRECTION_ROLES = {
     for key, label, _ in _FACTORS
     for result, target in (('power', 'мощность'), ('efficiency', 'КПД'))
 }
+CORRECTION_ROLES[POWER_FACTOR_CORRECTION] = ('Поправка cosφ на мощность', 'о.е.')
 
 
 def correction_role(header):
@@ -25,6 +28,8 @@ def correction_role(header):
     text = str(header or '').split(',', 1)[0].casefold()
     text = text.translate(str.maketrans({'ₙ':'n', 'ₜ':'t', 'ₚ':'p', '₀':'0', 'р':'p', 'т':'t', 'к':'k', 'н':'n'}))
     text = re.sub(r'[\s_{}()\[\]]', '', text)
+    if text in ('kcosφn', 'kcosфn'):
+        return POWER_FACTOR_CORRECTION
     for key, _, symbols in _FACTORS:
         for symbol in symbols:
             symbol = symbol.translate(str.maketrans({'р':'p', 'т':'t', 'к':'k', 'н':'n'}))

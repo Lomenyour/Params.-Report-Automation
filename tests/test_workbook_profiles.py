@@ -169,6 +169,54 @@ class WorkbookProfileTests(unittest.TestCase):
         wp.confirm(self.layout,'station','1',rows,save=True)
         self.assertEqual(next(row for row in wp.suggestions(self.layout,'station','1') if row['column']=='Q')['role'],'')
 
+    def test_power_factor_correction_upgrades_old_profiles_and_uses_book_constant(self):
+        from workbook_mapping_ui import formula_view
+
+        role = 'correction_power_factor_power'
+        for header in ('kcosφN', 'kcosϕN', 'kcosфN', 'Кcos(φ)N, о.е.'):
+            with self.subTest(header=header):
+                self.assertEqual(wp.suggested_role(header, 'station'), role)
+        self.assertEqual(wp.suggested_role('cosφ', 'station'), 'power_factor')
+
+        book = load_workbook(self.path)
+        sheet = book['Данные']
+        sheet['N1'] = 'kcosфN'
+        for row_number in (2, 3, 4):
+            sheet[f'M{row_number}'] = '=84'
+            sheet[f'N{row_number}'] = .9
+        book.save(self.path)
+        self.layout = wp.read_layout(self.path)
+        rows = wp.suggestions(self.layout, 'station', '1')
+        correction = next(row for row in rows if row['column'] == 'N')
+        self.assertEqual((correction['role'], correction['kind'], correction['unit']),
+                         (role, 'computed', 'о.е.'))
+
+        correction.update(role='', kind='measured', unit='')
+        wp.confirm(self.layout, 'station', '1', rows)
+        saved = json.loads(self.store.read_text(encoding='utf-8'))
+        for row in saved['profiles']['station|1']['current']['columns']:
+            row['mapping_version'] = 3
+        self.store.write_text(json.dumps(saved), encoding='utf-8')
+
+        rows = wp.suggestions(self.layout, 'station', '1')
+        correction = next(row for row in rows if row['column'] == 'N')
+        self.assertEqual((correction['role'], correction['kind']), (role, 'computed'))
+        preview = next(row for row in formula_view(self.layout, rows)['rows'] if row['column'] == 'N')
+        self.assertTrue(preview['constant_value'])
+        self.assertEqual(preview['display_formula'], 'kcosφN = 0.9')
+        setup = wp.confirm(self.layout, 'station', '1', rows, save=False)
+        wp.validate_recalculation(setup)
+        values = self.layout.values.copy()
+        values.loc[1, 'N'] = np.nan
+        setup.recalculate(values, changed_dates=[values.loc[1, 'C']])
+        self.assertEqual(values.loc[1, 'N'], .9)
+        self.assertAlmostEqual(values.loc[1, 'I'], 103 / .9)
+
+        correction['role'] = ''
+        wp.confirm(self.layout, 'station', '1', rows)
+        restored = next(row for row in wp.suggestions(self.layout, 'station', '1') if row['column'] == 'N')
+        self.assertEqual(restored['role'], '')
+
     def test_ready_book_temperature_and_inch_pressure_use_shared_converter(self):
         from unit_conversions import convert_units
         for unit in ('K','°F'):

@@ -31,7 +31,8 @@ from correction_profiles_ui import correction_groups, profile_from_fields
 from workbook_mapping_ui import dialog_payload, corrections_payload, merge_mapping_rows, formula_view
 from workbook_profile import confirm as confirm_book
 from compressor_degradation_chart import (
-    prepare_compressor_plots, selected_compressor_pairs, compressor_pair_point_counts,
+    compressor_empty_reason, compressor_pair_point_counts, compressor_tables_by_period,
+    prepare_compressor_plots, selected_compressor_pairs,
 )
 from compressor_preview import render_compressor_preview
 from degradation_preview import degradation_preview
@@ -495,7 +496,7 @@ class PreviewEvents(QObject):
 
 
 class AlgorithmEvents(QObject):
-    progress = Signal(str)
+    progress = Signal(object, str)
     completed = Signal(object)
 
 
@@ -903,48 +904,56 @@ class DesktopController(QObject):
     def _refresh_top10_view(self):
         tables = []
         chart = self.last_result.pressure_chart if self.last_result else None
-        choices = (chart.compressor_pair_ranks or {}) if chart is not None else {}
-        if chart is not None:
+        if chart is not None and chart.periods is not None:
+            candidates = chart.compressor_candidates
             counts_key = (id(chart.degradation_values), id(chart.periods),
-                          tuple(id(table) for table in (chart.vna_top10 or [])))
+                          tuple((method, tuple(id(table) for table in (results or ())))
+                                for method, results in candidates.items()))
             if counts_key != self._compressor_point_counts_key:
-                self._compressor_point_counts = compressor_pair_point_counts(
-                    chart.degradation_values, chart.periods, chart.vna_top10,
-                )
+                self._compressor_point_counts = {
+                    (period, method, rank): count
+                    for method, results in candidates.items()
+                    for (period, rank), count in compressor_pair_point_counts(
+                        chart.degradation_values, chart.periods, results).items()
+                }
                 self._compressor_point_counts_key = counts_key
-        for index, table in enumerate(self._top10_results, start=1):
-            if table is None or table.empty:
-                continue
-            period = int(table.attrs.get("period_number", index))
-            rank = int(choices.get(period, table.iloc[0].get("rank", 1)))
-            display = table.drop(columns=["share_percent"], errors="ignore").copy()
-            pairs = []
-            for position, (_, row) in enumerate(table.iterrows(), 1):
-                pair_rank = int(row.get("rank", position))
-                points = self._compressor_point_counts.get((period, pair_rank))
-                count_label = str(points) if points is not None else "—"
-                pairs.append({"rank": pair_rank, "points": points,
-                    "label": f"Пара №{pair_rank} · точек: {count_label} · Δдней {self._format_cell(row.get('delta_days'))} · ΔКПД {self._format_cell(row.get('delta_eta'))} п.п."})
-            preview = self._compressor_preview_cache.get((period, rank)) if self._top10_mode == "graphs" else None
-            tables.append({"title": f"Период {period} · ТОП-10 ВНА", "period": period,
-                           "selected_rank": rank, "pairs": pairs, "preview": preview,
-                           **self._table(display)})
-        messages = []
-        if chart is not None and chart.compressor_algorithm == 2:
-            messages = [{'period': int(table.attrs['period_number']),
-                         'text': table.attrs.get('empty_reason') or 'Нет подходящих пар.'}
-                        for table in chart.vna_top10 if table is not None and table.empty]
-        self.set_view("top10", {"type": "vna_top10", "mode": self._top10_mode,
-            "algorithm": chart.compressor_algorithm if chart is not None else 1,
-            "tables": tables, "messages": messages})
+            choices = chart.compressor_pair_ranks or {}
+            active = compressor_tables_by_period(chart.vna_top10)
+            pending = self._compressor_algorithm_job[1] if self._compressor_algorithm_job else None
+            for bounds in chart.periods.itertuples(index=False):
+                period = int(bounds.period)
+                method = chart.compressor_algorithms.get(period, 1)
+                table = active.get(period)
+                card = {"period": period, "algorithm": method, "pending": period == pending,
+                        "dates": f"{bounds.date_start:%d.%m.%Y} — {bounds.date_end:%d.%m.%Y}",
+                        "selected_rank": None, "pairs": []}
+                if table is None or table.empty:
+                    card["message"] = compressor_empty_reason(table)
+                else:
+                    rank = int(choices.get(period, table.iloc[0].get("rank", 1)))
+                    card["selected_rank"] = rank
+                    for position, (_, row) in enumerate(table.iterrows(), 1):
+                        pair_rank = int(row.get("rank", position))
+                        points = self._compressor_point_counts.get((period, method, pair_rank))
+                        count_label = str(points) if points is not None else "—"
+                        label = (f"Пара №{pair_rank} · точек: {count_label} · "
+                                 f"Δдней {self._format_cell(row.get('delta_days'))} · "
+                                 f"ΔКПД {self._format_cell(row.get('delta_eta'))} п.п.")
+                        card["pairs"].append({"rank": pair_rank, "points": points, "label": label})
+                    display = table.drop(columns=["share_percent"], errors="ignore")
+                    card.update(self._table(display))
+                    if self._top10_mode == "graphs":
+                        card["preview"] = self._compressor_preview_cache.get((period, method, rank))
+                tables.append(card)
+        self.set_view("top10", {"type": "vna_top10", "mode": self._top10_mode, "tables": tables})
 
-    @Slot(str)
-    def _algorithm_progress(self, text):
-        if not self.closed and self._compressor_algorithm_job is not None:
+    @Slot(object, str)
+    def _algorithm_progress(self, job, text):
+        if not self.closed and job is self._compressor_algorithm_job:
             self._append_log(text+'\n')
             self.status_label.configure(text=text)
 
-    def select_compressor_algorithm(self, algorithm):
+    def select_compressor_algorithm(self, period, algorithm):
         if self.calculation_running or self.export_running or self.last_result is None:
             return
         if isinstance(algorithm, bool) or not isinstance(algorithm, int) or algorithm not in (1, 2):
@@ -952,19 +961,19 @@ class DesktopController(QObject):
             return
         snapshot = self.last_result
         chart = snapshot.pressure_chart
-        if chart is None or algorithm == chart.compressor_algorithm:
+        if (chart is None or chart.periods is None or type(period) is not int or
+                period not in set(chart.periods.get("period", ()))):
+            self.messages.showerror('ТОП-10 ВНА', 'Выберите принятый период расчёта.')
             return
-        available = chart.vna_top10_algorithms or {chart.compressor_algorithm: chart.vna_top10}
-        if algorithm in available:
-            self.last_result = snapshot.with_compressor_algorithm(algorithm)
-            self._compressor_preview_cache.clear()
-            self._show_top10_tables(self.last_result.pressure_chart.vna_top10)
-            self._request_compressor_previews()
+        if algorithm == chart.compressor_algorithms.get(period, 1):
+            return
+        if algorithm in chart.compressor_candidates:
+            self._choose_compressor_algorithm(period, algorithm)
             return
         self.calculation_running = True
-        job = self._compressor_algorithm_job = object()
+        job = self._compressor_algorithm_job = (snapshot, period)
         self.progress.start(10)
-        self.status_label.configure(text='ВНА: подбор пар алгоритмом 2…')
+        self.status_label.configure(text=f'ВНА · период {period} · подбор алгоритмом 2…')
         self._update_input_controls()
         self._refresh_top10_view()
 
@@ -974,7 +983,8 @@ class DesktopController(QObject):
             try:
                 from vna_density import calculate_density_top10
                 result['tables'] = calculate_density_top10(
-                    chart.degradation_values, chart.periods, self._algorithm_events.progress.emit)
+                    chart.degradation_values, chart.periods,
+                    lambda text: self._algorithm_events.progress.emit(job, text))
             except Exception as error:
                 result['error'] = str(error)
             result['seconds'] = time.perf_counter()-started
@@ -995,15 +1005,23 @@ class DesktopController(QObject):
             if 'error' in result:
                 self.messages.showerror('Алгоритм 2 ТОП-10 ВНА', result['error'])
             else:
-                self.last_result = self.last_result.with_compressor_algorithm(2, result['tables'])
-                self._compressor_preview_cache.clear()
-                self._show_top10_tables(self.last_result.pressure_chart.vna_top10)
-                self._request_compressor_previews()
+                self._choose_compressor_algorithm(result['job'][1], 2, result['tables'])
                 self._append_log(f'ВНА: алгоритм 2 рассчитан за {result["seconds"]:.3f} с.\n')
         self.status_label.configure(text='Завершён' if self.last_result else 'Выберите исходную книгу')
         self._update_input_controls()
         if self.last_result is not None:
             self._refresh_top10_view()
+
+    def _choose_compressor_algorithm(self, period, algorithm, tables=None):
+        try:
+            updated = self.last_result.with_compressor_algorithm(period, algorithm, tables)
+        except ValueError as error:
+            self.messages.showerror('ТОП-10 ВНА', str(error))
+            return
+        self.last_result = updated
+        self._append_log(f"ТОП-10 ВНА · период {period} · алгоритм {algorithm}.\n")
+        self._show_top10_tables(updated.pressure_chart.vna_top10)
+        self._request_compressor_previews()
 
     def _request_compressor_previews(self):
         if self.closed or self._compressor_preview_busy or self._top10_mode != "graphs" or self.last_result is None:
@@ -1013,8 +1031,9 @@ class DesktopController(QObject):
         if chart is None:
             return
         selected = selected_compressor_pairs(chart.vna_top10, chart.compressor_pair_ranks)
-        missing = [(number, int(row.get("rank", 1))) for number, row in selected.items()
-                   if (number, int(row.get("rank", 1))) not in self._compressor_preview_cache]
+        requested = [(number, chart.compressor_algorithms.get(number, 1), int(row.get("rank", 1)))
+                     for number, row in selected.items()]
+        missing = [key for key in requested if key not in self._compressor_preview_cache]
         if not missing:
             return
         self._compressor_preview_busy = True
@@ -1022,14 +1041,15 @@ class DesktopController(QObject):
         def render():
             images = {}
             try:
-                periods = chart.periods.loc[chart.periods["period"].isin([number for number, _ in missing])]
+                periods = chart.periods.loc[chart.periods["period"].isin([key[0] for key in missing])]
                 plots = {plot.period: plot for plot in prepare_compressor_plots(
-                    chart.degradation_values, periods, chart.vna_top10, chart.compressor_pair_ranks)}
-                for number, rank in missing:
+                    chart.degradation_values, periods, chart.vna_top10, chart.compressor_pair_ranks,
+                    algorithms=chart.compressor_algorithms)}
+                for key in missing:
                     if self.closed or snapshot is not self.last_result:
                         break
-                    plot = plots.get(number)
-                    images[number, rank] = ({"src": "data:image/png;base64," +
+                    plot = plots.get(key[0])
+                    images[key] = ({"src": "data:image/png;base64," +
                         base64.b64encode(render_compressor_preview(plot)).decode("ascii"),
                         "points": len(plot.points)} if plot is not None else
                         {"message": "Для выбранной пары нет измерений, удовлетворяющих условиям графика."})
@@ -1053,8 +1073,12 @@ class DesktopController(QObject):
             self._request_compressor_previews()
             self._refresh_top10_view()
 
-    def select_compressor_pair(self, period, rank):
+    def select_compressor_pair(self, period, rank, viewed_algorithm=None):
         if self.calculation_running or self.export_running or self.last_result is None:
+            return
+        chart = self.last_result.pressure_chart
+        method = chart.compressor_algorithms.get(period, 1) if chart is not None and type(period) is int else None
+        if viewed_algorithm is not None and viewed_algorithm != method:
             return
         try:
             updated = self.last_result.with_compressor_pair(period, rank)
@@ -1064,7 +1088,7 @@ class DesktopController(QObject):
         if updated is self.last_result:
             return
         self.last_result = updated
-        self._append_log(f"График компрессора: период {period}, пара №{rank}.\n")
+        self._append_log(f"График компрессора · период {period} · алгоритм {method} · пара №{rank}.\n")
         self._request_compressor_previews()
         self._refresh_top10_view()
 
@@ -1151,10 +1175,10 @@ class DesktopController(QObject):
                 self._refresh_top10_view()
             return
         if name == "compressorPair":
-            self.select_compressor_pair(payload.get("period"), payload.get("rank"))
+            self.select_compressor_pair(payload.get("period"), payload.get("rank"), payload.get("algorithm"))
             return
         if name == 'compressorAlgorithm':
-            self.select_compressor_algorithm(payload.get('algorithm'))
+            self.select_compressor_algorithm(payload.get('period'), payload.get('algorithm'))
             return
         if name == "periodEvents":
             self.open_period_events()

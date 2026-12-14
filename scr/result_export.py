@@ -15,6 +15,7 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import column_index_from_string, get_column_letter
 
+from compressor_degradation_chart import compressor_empty_reason, compressor_tables_by_period
 from data_assembly import AssembledData
 from data_loader import _find_header_row
 from excel_chart_shapes import save_workbook_with_chart_shapes
@@ -126,6 +127,15 @@ def read_data_sheet(path: str | Path) -> DataSheetValues:
     return DataSheetValues(values, header_row)
 
 
+def compressor_result_table(period, result):
+    if result is None or result.empty:
+        table = pd.DataFrame({"Сообщение": [compressor_empty_reason(result)]})
+    else:
+        table = result.drop(columns=["share_percent"], errors="ignore")
+    table.attrs.update(period_number=period, vna_top10=True)
+    return table
+
+
 def collect_result_tables(
     periods: pd.DataFrame,
     output_tables: dict,
@@ -142,13 +152,14 @@ def collect_result_tables(
         selected = [col for col in period_columns if col in periods]
         sections.append(("Периоды расчёта", periods[selected].rename(columns=period_columns)))
     sections.append(("Параметры на границах периодов", output_tables.get("boundary")))
-    for index, table in enumerate(vna_results, start=1):
-        period = table.attrs.get("period_number", index)
+    vna_by_period = compressor_tables_by_period(vna_results)
+    numbers = periods["period"].tolist() if periods is not None and "period" in periods else list(vna_by_period)
+    for period in numbers:
         sections.append((
             f"Период {period}: TOP-10 интервалов ВНА",
-            table.drop(columns=["share_percent"], errors="ignore"),
+            compressor_result_table(int(period), vna_by_period.get(period)),
         ))
-    if not vna_results:
+    if not numbers:
         sections.append(("TOP-10 интервалов ВНА", None))
     sections.extend([
         ("Дельты по регрессиям", output_tables.get("delta")),

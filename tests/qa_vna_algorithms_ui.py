@@ -13,10 +13,11 @@ from PySide6.QtWidgets import QApplication
 from desktop_app import DesktopWindow
 from test_compressor_pair_selection import fixture
 
-OUTPUT=ROOT/'build_test/vna_algorithm2_qa_20261112'
+OUTPUT=ROOT/'build_test/vna_per_period_20261214'
 OUTPUT.mkdir(parents=True,exist_ok=True)
 app=QApplication([])
 window=DesktopWindow()
+window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
 window.show()
 errors=[]
 window.page.javaScriptConsoleMessage=lambda level,message,line,source:errors.append(message)
@@ -44,7 +45,7 @@ def js(code):
 def wait(code):
     until=time.monotonic()+20
     while time.monotonic()<until:
-        if js(code):
+        if (js(code) if isinstance(code,str) else code()):
             return
         pump(.03)
     raise AssertionError((code,js('({width:innerWidth,height:innerHeight,ratio:devicePixelRatio})'),
@@ -59,6 +60,17 @@ def click(selector):
     mapped=target.mapFrom(window.view,QPoint(round(point[0]),round(point[1])))
     QTest.mouseClick(target,Qt.MouseButton.LeftButton,pos=mapped)
     pump(.1)
+
+
+def choose_algorithm(period, algorithm):
+    click(f'[data-compressor-algorithm-choice="{period}"]')
+    wait("document.querySelectorAll('.gtu-choice-popup [role=option]').length===2")
+    target=window.view.focusProxy() or window.view
+    QTest.keyClick(target, Qt.Key.Key_Home if algorithm==1 else Qt.Key.Key_End)
+    QTest.keyClick(target, Qt.Key.Key_Return)
+    wait(lambda: c.last_result.pressure_chart.compressor_algorithms.get(period,1)==algorithm)
+    wait(f"document.querySelector('select[data-compressor-algorithm=\"{period}\"]')?.value==='{algorithm}' "
+         f"&& !document.querySelector('select[data-compressor-algorithm=\"{period}\"]').disabled")
 
 
 report={}
@@ -98,7 +110,8 @@ try:
     original=c.last_result
     c._show_top10_tables(c.last_result.pressure_chart.vna_top10)
     c.chart_tabs.select('top10')
-    wait("document.querySelector('[data-compressor-algorithm=\"1\"]')?.getAttribute('aria-pressed')==='true'")
+    wait("document.querySelectorAll('.gtu-compressor-summary').length===3")
+    assert not js("document.querySelector('.gtu-compressor-period input, .gtu-compressor-period select')!==null")
     click('#top10-graphs')
     wait("document.querySelectorAll('.gtu-compressor-image img').length===3 && [...document.querySelectorAll('.gtu-compressor-image img')].every(x=>x.complete && x.naturalWidth>0)")
     layouts=[]
@@ -121,16 +134,19 @@ try:
     assert js("[...document.querySelectorAll('.gtu-choice-popup [role=option]')].every(x=>x.textContent.includes('точек: 2'))")
     window.view.grab().save(str(OUTPUT/'pair-menu-1600.png'))
     QTest.keyClick(target,Qt.Key.Key_Escape)
-    click('[data-compressor-algorithm="2"]')
-    wait("document.querySelector('[data-compressor-algorithm=\"2\"]')?.getAttribute('aria-pressed')==='true' && !document.querySelector('[data-compressor-algorithm=\"1\"]').disabled")
+    choose_algorithm(2,2)
     wait("document.querySelectorAll('.gtu-compressor-image img').length===3 && [...document.querySelectorAll('.gtu-compressor-image img')].every(x=>x.complete && x.naturalWidth>0)")
-    assert c.last_result.pressure_chart.compressor_algorithm==2
-    assert all(len(table)==1 and table.iloc[0].plot_points==2 for table in c.last_result.pressure_chart.vna_top10)
+    assert c.last_result.pressure_chart.compressor_algorithms=={2:2}
+    assert [len(table) for table in c.last_result.pressure_chart.vna_top10]==[3,1,3]
+    assert c.last_result.pressure_chart.vna_top10[1].iloc[0].plot_points==2
     assert c.last_result.data is original.data
     assert c.last_result.report_data['economics']==original.report_data['economics']
     window.view.grab().save(str(OUTPUT/'algorithm2-1600.png'))
-    click('[data-compressor-algorithm="1"]')
+    choose_algorithm(3,2)
+    assert c.last_result.pressure_chart.compressor_algorithms=={2:2,3:2}
+    choose_algorithm(2,1)
     wait("document.querySelector('[data-compressor-choice=\"2\"]')?.value.includes('Пара №3')")
+    assert c.last_result.pressure_chart.compressor_algorithms=={3:2}
     assert c.last_result.pressure_chart.compressor_pair_ranks=={2:3}
     c.export_running=True
     c.changed()
@@ -138,11 +154,17 @@ try:
     assert js("[...document.querySelectorAll('[data-compressor-choice]')].every(x=>x.disabled)")
     c.export_running=False
     c.changed()
+    click('#top10-table')
+    wait("document.querySelector('[data-compressor-period=\"3\"] .gtu-compressor-summary')?.textContent.includes('Алгоритм 2')")
+    assert js("document.querySelector('[data-compressor-period=\"2\"] .gtu-selected-pair td')?.textContent==='3'")
+    assert not js("document.querySelector('.gtu-compressor-period input, .gtu-compressor-period select')!==null")
+    window.view.grab().save(str(OUTPUT/'mixed-table-1600.png'))
     assert not errors,errors
     c.messages.showerror.assert_not_called()
-    report.update(algorithms=True,cached_return=True,menus_keyboard_hover_check=True,export_guard=True,console_errors=errors)
+    report.update(mixed_algorithms=True,cached_return=True,menus_keyboard_hover_check=True,
+                  read_only_table=True,export_guard=True,console_errors=errors)
     (OUTPUT/'ui.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
-    print('PASS: native menu input, checked/hover states, keyboard, 900/1200/1600 layouts, 360px fit, algorithm 2, cached return and export guards')
+    print('PASS: native keyboard and pointer, 900/1200/1600 layouts, mixed algorithms, read-only table and export guards')
 finally:
     window.close()
     app.processEvents()

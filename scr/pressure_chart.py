@@ -64,12 +64,16 @@ class PressureChartData:
     rh_values: pd.DataFrame | None = None
     rh_results: list[dict] | None = None
     compressor_pair_ranks: dict[int, int] | None = None
-    compressor_algorithm: int = 1
+    compressor_algorithms: dict[int, int] = field(default_factory=dict)
     vna_top10_algorithms: dict[int, list[pd.DataFrame]] | None = None
     compressor_pair_ranks_by_algorithm: dict[int, dict[int, int]] | None = None
     period_events: tuple[PeriodEvent, ...] = ()
     degradation_filters: tuple = ()
     rh_display: RHDisplay = field(default_factory=RHDisplay)
+
+    @property
+    def compressor_candidates(self):
+        return self.vna_top10_algorithms or {1: self.vna_top10}
 
 
 def _number(frame, key):
@@ -327,7 +331,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     keys = [key for key in pressure_channels(frame) if key in columns]
     compressor_plots = prepare_compressor_plots(
         source.degradation_values, source.periods, source.vna_top10,
-        source.compressor_pair_ranks,
+        source.compressor_pair_ranks, algorithms=source.compressor_algorithms,
     ) if source.vna_top10 else []
     rh_plots = prepare_rh_plots(source.rh_values, source.rh_results, ranks=source.rh_display.ranks)
     if frame.empty or not keys:

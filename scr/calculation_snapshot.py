@@ -248,13 +248,13 @@ class CalculationSnapshot:
         if any(isinstance(value, bool) or not isinstance(value, Integral) or value < 1
                for value in (period, rank)):
             raise ValueError("Период и номер пары должны быть положительными целыми числами.")
-        if self.pressure_chart is None:
+        chart = self.pressure_chart
+        if chart is None:
             raise ValueError("Нет результатов расчёта компрессора.")
-        choices = dict(self.pressure_chart.compressor_pair_ranks or {})
+        choices = dict(chart.compressor_pair_ranks or {})
         choices[period] = rank
-        selected = selected_compressor_pairs(self.pressure_chart.vna_top10, choices)
-        current = selected_compressor_pairs(self.pressure_chart.vna_top10,
-                                             self.pressure_chart.compressor_pair_ranks)
+        selected = selected_compressor_pairs(chart.vna_top10, choices)
+        current = selected_compressor_pairs(chart.vna_top10, chart.compressor_pair_ranks)
         if rank == int(current[period].get("rank", 1)):
             return self
         context = copy.deepcopy(self.report_data)
@@ -262,59 +262,79 @@ class CalculationSnapshot:
             if item.get("number") == period:
                 # Keep the existing Word field name for template compatibility.
                 item["vna_top1"] = _vna_top_context([selected[period]], context.get("vna_unit", "%"))
-        by_algorithm = dict(self.pressure_chart.compressor_pair_ranks_by_algorithm or {})
-        by_algorithm[self.pressure_chart.compressor_algorithm] = choices
-        return replace(self, pressure_chart=replace(self.pressure_chart, compressor_pair_ranks=choices,
+        algorithm = chart.compressor_algorithms.get(period, 1)
+        by_algorithm = dict(chart.compressor_pair_ranks_by_algorithm or {})
+        by_algorithm[algorithm] = {**by_algorithm.get(algorithm, {}), period: rank}
+        return replace(self, pressure_chart=replace(chart, compressor_pair_ranks=choices,
                        compressor_pair_ranks_by_algorithm=by_algorithm),
                        report_data=context)
 
-    def with_compressor_algorithm(self, algorithm: int, tables=None) -> CalculationSnapshot:
-        """Switch only TOP-10 tables, compressor charts and selected-pair Word fields."""
-        from compressor_degradation_chart import selected_compressor_pairs
+    def with_compressor_algorithm(self, period: int, algorithm: int, tables=None) -> CalculationSnapshot:
+        """Select one period's TOP-10 method, using the cached candidates of each method."""
+        from compressor_degradation_chart import compressor_tables_by_period, selected_compressor_pairs
         from reporting import _vna_top_context
-        import pandas as pd
+        from result_export import compressor_result_table
 
         if isinstance(algorithm, bool) or not isinstance(algorithm, Integral) or algorithm not in (1, 2):
             raise ValueError('Номер алгоритма должен быть 1 или 2.')
         chart = self.pressure_chart
-        if chart is None:
-            raise ValueError('Нет данных ТОП-10 ВНА.')
-        available = dict(chart.vna_top10_algorithms or {chart.compressor_algorithm: chart.vna_top10})
+        if (chart is None or chart.periods is None or isinstance(period, bool) or
+                not isinstance(period, Integral) or period not in set(chart.periods.get("period", ()))):
+            raise ValueError("Выберите принятый период расчёта.")
+        period, algorithm = int(period), int(algorithm)
+        if algorithm == chart.compressor_algorithms.get(period, 1) and tables is None:
+            return self
+        available = dict(chart.compressor_candidates)
         if tables is not None:
             available[algorithm] = tables
         if algorithm not in available:
             raise ValueError('Алгоритм 2 ещё не рассчитан.')
-        if algorithm == chart.compressor_algorithm and tables is None:
-            return self
-        remembered = dict(chart.compressor_pair_ranks_by_algorithm or {})
-        remembered[chart.compressor_algorithm] = dict(chart.compressor_pair_ranks or {})
-        choices = dict(remembered.get(algorithm, {}))
-        active = available[algorithm] or []
+        algorithms = dict(chart.compressor_algorithms)
+        if algorithm == 1:
+            algorithms.pop(period, None)
+        else:
+            algorithms[period] = algorithm
+        affected = {period}
+        if tables is not None:
+            affected.update(number for number in chart.periods["period"] if algorithms.get(number, 1) == algorithm)
+        remembered = {number: dict(ranks)
+                      for number, ranks in (chart.compressor_pair_ranks_by_algorithm or {}).items()}
+        for number, rank in (chart.compressor_pair_ranks or {}).items():
+            remembered.setdefault(chart.compressor_algorithms.get(number, 1), {})[number] = rank
+        candidates = {method: compressor_tables_by_period(results) for method, results in available.items()}
+        active_by_period = {}
+        choices = {}
+        for number in chart.periods["period"].tolist():
+            method = algorithms.get(number, 1)
+            table = candidates[method].get(number)
+            if table is None:
+                continue
+            active_by_period[number] = table
+            rank = remembered.get(method, {}).get(number)
+            if rank is not None and not table.empty:
+                choices[number] = rank
+        active = list(active_by_period.values())
         selected = selected_compressor_pairs(active, choices)
         context = copy.deepcopy(self.report_data)
-        context['compressor_algorithm'] = int(algorithm)
-        for period in context.get('periods', []):
-            row = selected.get(period.get('number'))
-            period['vna_top1'] = _vna_top_context([row] if row is not None else None, context.get("vna_unit", "%"))
+        for item in context.get('periods', []):
+            number = item.get('number')
+            if number in affected:
+                row = selected.get(number)
+                item["compressor_algorithm"] = algorithm
+                item["vna_top1"] = _vna_top_context([row] if row is not None else None, context.get("vna_unit", "%"))
         slots = self.vna_section_slots
         if not slots:
             slots = tuple((index, title, int(table.attrs['period_number']))
                 for index, (title, table) in enumerate(self.sections)
                 if table is not None and 'period_number' in table.attrs and
-                {'rank', 'vna_interval'} <= set(table.columns))
-        by_period = {int(table.attrs['period_number']): table for table in active
-                     if table is not None and 'period_number' in table.attrs}
+                (table.attrs.get("vna_top10") or {'rank', 'vna_interval'} <= set(table.columns)))
         sections = list(self.sections)
         for index, title, number in slots:
-            table = by_period.get(number)
-            if table is None or table.empty:
-                reason = table.attrs.get('empty_reason') if table is not None else None
-                table = pd.DataFrame({'Сообщение': [reason or 'Нет подходящих пар.']})
-            else:
-                table = table.drop(columns=['share_percent'], errors='ignore')
-            sections[index] = (title + (' · Алгоритм 2' if algorithm == 2 else ''), table)
+            if number in affected:
+                heading = title + (' · Алгоритм 2' if algorithm == 2 else '')
+                sections[index] = (heading, compressor_result_table(number, active_by_period.get(number)))
         return replace(self, sections=sections, report_data=context, vna_section_slots=slots,
-            pressure_chart=replace(chart, vna_top10=active, compressor_algorithm=int(algorithm),
+            pressure_chart=replace(chart, vna_top10=active, compressor_algorithms=algorithms,
                 compressor_pair_ranks=choices, vna_top10_algorithms=available,
                 compressor_pair_ranks_by_algorithm=remembered))
 

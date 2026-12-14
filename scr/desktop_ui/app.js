@@ -247,29 +247,45 @@
       empty.querySelector('#empty-description').textContent = 'Укажите станцию и ГТУ в панели подготовки. Название модели появится после выбора агрегата.';
     }
   }
-  function makeTable(data, selectable = false) {
+  const compressorAlgorithms = [
+    {value:1, label:'Алгоритм 1 · Размах дат', description:'Максимальный размах дат сопоставимой пары.'},
+    {value:2, label:'Алгоритм 2 · Число точек', description:'Максимум точек графика. Размах пары от ⅔ периода.'},
+  ];
+
+  function makeCompressorPicker(labelText, kind, item, options, value) {
+    const field = element('div', 'gtu-compressor-field');
+    const label = element('label', 'gtu-caption', labelText);
+    const select = element('select', 'gtu-field gtu-compressor-select');
+    const algorithmPicker = kind === 'algorithm';
+    select.id = `compressor-${kind}-${item.period}`;
+    select.dataset[algorithmPicker ? 'compressorAlgorithm' : 'compressorPair'] = String(item.period);
+    select.setAttribute('aria-label', `${labelText}, период ${item.period}`);
+    select.setAttribute('data-choice-title-hidden', '');
+    for (const option of options) select.append(new Option(option.label, String(option.value)));
+    if (!options.length) select.append(new Option('Нет подходящих пар', ''));
+    select.value = String(value ?? '');
+    select.disabled = Boolean(model?.running || model?.exporting) || !options.length;
+    select.onchange = () => algorithmPicker
+      ? send('compressorAlgorithm', {period:item.period, algorithm:Number(select.value)})
+      : send('compressorPair', {period:item.period, algorithm:item.algorithm, rank:Number(select.value)});
+    field.append(label, select);
+    const choice = GtuChoiceField.enhanceSelect(select,{root});
+    choice.input.dataset[algorithmPicker ? 'compressorAlgorithmChoice' : 'compressorChoice'] = String(item.period);
+    label.htmlFor = choice.input.id;
+    return field;
+  }
+
+  function makeTable(data, selectedRow = -1) {
     if (!data.rows.length) return element('p', 'gtu-caption', 'Нет данных для отображения');
     const wrap = element('div', 'gtu-table-wrap');
     const table = element('table', 'gtu-data-table');
     table.setAttribute('aria-label', titles[selected]);
     const row = table.createTHead().insertRow();
-    if (selectable) row.append(element('th', '', 'Для графика'));
     data.columns.forEach(name => { const th = element('th', '', name); th.scope = 'col'; row.append(th); });
     const body = table.createTBody();
     data.rows.forEach((values, index) => {
       const row = body.insertRow();
-      if (selectable) {
-        const rank = data.pairs[index].rank;
-        const radio = element('input'); radio.type = 'radio';
-        radio.name = `compressor-pair-${data.period}`; radio.value = String(rank);
-        radio.dataset.compressorPair = String(data.period);
-        radio.setAttribute('aria-label', `Период ${data.period}: пара №${rank} для графика`);
-        radio.checked = rank === data.selected_rank;
-        radio.disabled = Boolean(model?.running || model?.exporting);
-        radio.onchange = () => send('compressorPair', {period:data.period, rank});
-        row.insertCell().append(radio);
-        row.classList.toggle('gtu-selected-pair', radio.checked);
-      }
+      if (index === selectedRow) row.classList.add('gtu-selected-pair');
       values.forEach(value => { row.insertCell().textContent = value; });
     });
     wrap.append(table);
@@ -279,9 +295,8 @@
     GtuChoiceField.close();
     const focus = panel.contains(document.activeElement) ? {
       mode:document.activeElement.dataset.top10Mode,
-      algorithm:document.activeElement.dataset.compressorAlgorithm,
-      period:document.activeElement.dataset.compressorPair || document.activeElement.dataset.compressorChoice,
-      value:document.activeElement.value, tag:document.activeElement.tagName
+      algorithm:document.activeElement.dataset.compressorAlgorithmChoice,
+      pair:document.activeElement.dataset.compressorChoice,
     } : null;
     if (keepScroll) rememberScroll();
     panel.setAttribute('aria-labelledby', `tab-${selected}`);
@@ -302,23 +317,12 @@
     }
     degradationEditor = rhEditor = null;
     const viewport = element('div', 'gtu-view-viewport');
-    viewport.dataset.scrollKey = selected === 'top10' ? `top10:${data.algorithm || 1}:${data.mode || 'table'}` : selected;
+    viewport.dataset.scrollKey = selected === 'top10' ? `top10:${data.mode || 'table'}` : selected;
     panel.replaceChildren(heading, viewport);
     if (data.type === 'vna_top10') {
-      title.append(element('p', '', 'Пара выбирается отдельно для каждого периода. Выбор используется в графиках Excel и условиях Word.'));
-      const algorithm = data.algorithm || 1;
-      const algorithms = element('div', 'gtu-algorithms');
-      algorithms.setAttribute('role','group'); algorithms.setAttribute('aria-label','Алгоритм ТОП-10 ВНА');
-      for (const [number, text] of [[1,'Алгоритм 1 · Размах дат'], [2,'Алгоритм 2 · Число точек']]) {
-        const button = element('button','gtu-action',text); button.type='button';
-        button.dataset.compressorAlgorithm=String(number);
-        button.setAttribute('aria-pressed',String(number===algorithm));
-        button.disabled=Boolean(model?.running || model?.exporting);
-        button.onclick=()=>send('compressorAlgorithm',{algorithm:number}); algorithms.append(button);
-      }
-      viewport.append(algorithms, element('p','gtu-caption gtu-algorithm-description',algorithm===2 ?
-        'Больше точек после всех фильтров. Размах пары ≥ 2/3 периода; Δt ≤ 0,5 °C, Δp ≤ 5 мбар, Δη < 0,8 п.п.' :
-        'Максимальный размах дат сопоставимой пары. Δt ≤ 0,5 °C, Δp ≤ 5 мбар, Δη < 0,8 п.п.'));
+      title.append(element('p', '', data.mode === 'table'
+        ? 'Алгоритм и пара для отчёта выбираются во вкладке «Графики».'
+        : 'Выбор алгоритма и пары для каждого периода используется в Excel и Word.'));
       const tabs = element('div', 'gtu-top10-tabs'); tabs.setAttribute('role', 'tablist');
       tabs.setAttribute('aria-label', 'Представление ТОП-10 ВНА');
       for (const [mode, label] of [['table','Таблица'], ['graphs','Графики']]) {
@@ -342,23 +346,38 @@
       const resizePlots = [];
       data.tables.forEach(item => {
         const section = element('section', 'gtu-table-section gtu-compressor-period');
-        const controls = element('div', 'gtu-compressor-controls');
-        controls.append(element('h4', '', data.mode === 'table' ? `Период ${item.period} · ТОП-10 ВНА · для графика пара №${item.selected_rank}` : `Период ${item.period} · пара №${item.selected_rank}`));
-        section.append(controls);
+        section.dataset.compressorPeriod = String(item.period);
+        const header = element('div', 'gtu-compressor-header');
+        const periodLabel = element('div', 'gtu-compressor-heading');
+        const periodTitle = element('h4', '', `Период ${item.period}`);
+        periodTitle.id = `compressor-period-${item.period}`;
+        section.setAttribute('aria-labelledby', periodTitle.id);
+        periodLabel.append(periodTitle, element('span', 'gtu-caption', item.dates));
+        header.append(periodLabel);
+        section.append(header);
+        const method = compressorAlgorithms.find(option => option.value === item.algorithm);
         if (data.mode === 'table') {
-          section.append(makeTable(item, true));
+          const summary = element('div', 'gtu-compressor-summary');
+          summary.append(element('span', '', method.label));
+          if (item.selected_rank !== null)
+            summary.append(element('span', 'gtu-caption', `Для графика · пара №${item.selected_rank}`));
+          header.append(summary);
+          if (!item.message)
+            section.append(makeTable(item, item.pairs.findIndex(pair => pair.rank === item.selected_rank)));
         } else {
-          const select = element('select', 'gtu-field gtu-compressor-select');
-          select.dataset.compressorPair = String(item.period);
-          select.setAttribute('aria-label',`Пара графика, период ${item.period}`);
-          item.pairs.forEach(pair => select.append(new Option(pair.label, String(pair.rank))));
-          select.value = String(item.selected_rank);
-          select.disabled = Boolean(model?.running || model?.exporting);
-          select.onchange = () => send('compressorPair', {period:item.period, rank:Number(select.value)});
-          const choice = GtuChoiceField.enhanceSelect(select,{root});
-          choice.input.dataset.compressorChoice=String(item.period); controls.append(choice);
+          const controls = element('div', 'gtu-compressor-controls');
+          const algorithmField = makeCompressorPicker('Алгоритм', 'algorithm', item, compressorAlgorithms, item.algorithm);
+          algorithmField.querySelector('input').title = method.description;
+          const pairs = item.pairs.map(pair => ({value:pair.rank, label:pair.label}));
+          controls.append(algorithmField, makeCompressorPicker('Пара для графика', 'pair', item, pairs, item.selected_rank));
+          section.append(controls);
+          if (item.pending) {
+            const status = element('p', 'gtu-caption gtu-compressor-pending', 'Подбор пар алгоритмом 2…');
+            status.setAttribute('role','status');
+            section.append(status);
+          }
           if (item.preview?.src) {
-            const zoomKey = `compressor:${algorithm}:${item.period}:${item.selected_rank}`;
+            const zoomKey = `compressor:${item.algorithm}:${item.period}:${item.selected_rank}`;
             zoom[zoomKey] = zoom[zoomKey] || 1;
             const tools = element('div','gtu-row');
             const label = element('span','gtu-caption');
@@ -380,16 +399,19 @@
             }
             tools.append(label); section.append(tools,area);
             image.onload = resize; image.src = item.preview.src; resizePlots.push(resize);
-          } else {
+          } else if (!item.message) {
             const message = element('p','gtu-caption gtu-compressor-message', item.preview?.message || 'Подготовка графика…');
             message.setAttribute('role','status'); section.append(message);
           }
         }
+        if (item.message) {
+          const message = element('p','gtu-caption gtu-compressor-message',item.message);
+          message.setAttribute('role','status'); section.append(message);
+        }
         viewport.append(section);
       });
       viewport._resizeFigure = () => resizePlots.forEach(resize => resize());
-      (data.messages || []).forEach(item => viewport.append(element('p','gtu-caption gtu-compressor-message',`Период ${item.period}: ${item.text}`)));
-      if (!data.tables.length && !data.messages?.length) viewport.append(element('p','gtu-caption','Нет подходящих пар ТОП-10 ВНА.'));
+      if (!data.tables.length) viewport.append(element('p','gtu-caption','Нет принятых периодов для ТОП-10 ВНА.'));
     } else if (data.type === 'degradation') {
       const tabs = element('div', 'gtu-top10-tabs'); tabs.setAttribute('role','tablist');
       tabs.setAttribute('aria-label','Представление деградации');
@@ -491,21 +513,17 @@
     if (data.type !== 'figure') requestAnimationFrame(() => {
       viewport.scrollTo(...(scrolls[viewport.dataset.scrollKey] || [0, 0]));
       if (focus?.mode) byId(`top10-${data.mode}`)?.focus({preventScroll:true});
-      else if (focus?.algorithm) panel.querySelector(`[data-compressor-algorithm="${focus.algorithm}"]`)?.focus({preventScroll:true});
-      else if (focus?.period) {
-        const target = focus.tag==='INPUT' && !panel.querySelector(`input[type="radio"][data-compressor-pair="${focus.period}"]:checked`) ?
-          panel.querySelector(`[data-compressor-choice="${focus.period}"]`) :
-          [...panel.querySelectorAll('[data-compressor-pair]')].find(node=>node.dataset.compressorPair===focus.period && (node.tagName==='SELECT' || node.value===focus.value));
-        (target?.hidden ? target.parentElement.input : target)?.focus({preventScroll:true});
-      }
+      else if (focus?.algorithm) panel.querySelector(`[data-compressor-algorithm-choice="${focus.algorithm}"]`)?.focus({preventScroll:true});
+      else if (focus?.pair) panel.querySelector(`[data-compressor-choice="${focus.pair}"]`)?.focus({preventScroll:true});
     });
   }
   function applyState(next) {
     model = next;
     degradationEditor?.setBusy(Boolean(model.running || model.exporting));
     rhEditor?.setBusy(Boolean(model.running || model.exporting));
-    root.querySelectorAll('[data-compressor-pair]').forEach(node => { node.disabled = Boolean(model.running || model.exporting); });
-    root.querySelectorAll('[data-compressor-algorithm]').forEach(node=>{node.disabled=Boolean(model.running || model.exporting);});
+    root.querySelectorAll('select[data-compressor-pair], select[data-compressor-algorithm]').forEach(node => {
+      node.disabled = Boolean(model.running || model.exporting) || !node.value;
+    });
     root.querySelectorAll('[data-control]').forEach(node => {
       const control = model.controls[node.dataset.control];
       node.disabled = control?.state === 'disabled';

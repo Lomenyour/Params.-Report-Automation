@@ -6,6 +6,8 @@ import time
 from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT/'build_test/vna_per_period_20261214'
+OUTPUT.mkdir(parents=True,exist_ok=True)
 sys.path.insert(0, str(ROOT/'scr'))
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -60,12 +62,14 @@ try:
     pump(.15)
     assert js("document.querySelector('#top10-table').textContent==='Таблица'")
     assert js("document.querySelector('#top10-graphs').textContent==='Графики'")
-    assert js("document.querySelectorAll('[data-compressor-pair]:checked').length===3")
-    js("document.querySelector('[data-compressor-pair=\"2\"][value=\"2\"]').click()")
-    wait_js("document.querySelector('[data-compressor-pair=\"2\"][value=\"2\"]').checked")
+    assert js("document.querySelectorAll('.gtu-compressor-period input, .gtu-compressor-period select').length===0")
+    assert js("document.querySelectorAll('.gtu-selected-pair').length===3")
+    js("document.querySelector('#top10-graphs').click()")
+    wait_js("document.querySelector('select[data-compressor-pair=\"2\"]')!==null")
+    js("(()=>{const s=document.querySelector('select[data-compressor-pair=\"2\"]'); s.value='2'; s.dispatchEvent(new Event('change',{bubbles:true}));})()")
+    wait_js("document.querySelector('img[alt$=\"пара №2\"]')?.complete")
     assert c.last_result.pressure_chart.compressor_pair_ranks == {2: 2}
     assert c.last_result.data is snapshot.data and c.last_result.sections is snapshot.sections
-    js("document.querySelector('#top10-graphs').click()")
     wait_js("document.querySelectorAll('.gtu-compressor-image img').length===3 && [...document.querySelectorAll('.gtu-compressor-image img')].every(x=>x.complete&&x.naturalWidth>0)")
     assert js("document.querySelector('select[data-compressor-pair=\"2\"]').value==='2'")
     first = js("document.querySelector('img[alt$=\"пара №2\"]').src")
@@ -74,8 +78,8 @@ try:
         pump(.15)
         assert js("document.documentElement.scrollWidth===innerWidth")
         assert js("[...document.querySelectorAll('.gtu-compressor-select')].every(x=>x.getBoundingClientRect().right<=innerWidth)")
-        window.view.grab().save(str(ROOT/f'build_test/top10-graphs-{width}.png'))
-    js("const s=document.querySelector('select[data-compressor-pair=\"2\"]'); s.value='3'; s.dispatchEvent(new Event('change',{bubbles:true}));")
+        window.view.grab().save(str(OUTPUT/f'top10-graphs-{width}.png'))
+    js("(()=>{const s=document.querySelector('select[data-compressor-pair=\"2\"]'); s.value='3'; s.dispatchEvent(new Event('change',{bubbles:true}));})()")
     wait_js("document.querySelector('img[alt$=\"пара №3\"]')?.complete")
     assert c.last_result.pressure_chart.compressor_pair_ranks == {2: 3}
     assert js("document.querySelector('img[alt$=\"пара №3\"]').src") != first
@@ -90,12 +94,13 @@ try:
     c.export_running = False
     c.changed()
     js("document.querySelector('#top10-table').click()")
-    wait_js("document.querySelector('[data-compressor-pair=\"2\"][value=\"3\"]')?.checked")
+    wait_js("document.querySelector('[data-compressor-period=\"2\"] .gtu-selected-pair td')?.textContent==='3'")
+    assert js("!document.querySelector('.gtu-compressor-period input, .gtu-compressor-period select')")
     js("document.querySelector('#top10-table').focus(); document.querySelector('#top10-table').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));")
     wait_js("document.activeElement.id==='top10-graphs'")
     js("document.querySelector('#top10-table').click()")
-    wait_js("document.querySelector('[data-compressor-pair=\"2\"][value=\"3\"]')?.checked")
-    window.view.grab().save(str(ROOT/'build_test/top10-table-1200.png'))
+    wait_js("document.querySelector('[data-compressor-period=\"2\"] .gtu-selected-pair td')?.textContent==='3'")
+    window.view.grab().save(str(OUTPUT/'top10-table-1200.png'))
     c._invalidate_results()
     pump(.1)
     assert js("document.querySelectorAll('.gtu-compressor-image').length===0")
@@ -103,10 +108,10 @@ try:
     c._show_top10_tables(c.last_result.pressure_chart.vna_top10)
     pump(.1)
     assert js("document.querySelector('#top10-table').getAttribute('aria-selected')==='true'")
-    assert js("[...document.querySelectorAll('[data-compressor-pair]:checked')].every(x=>x.value==='1')")
+    assert js("[...document.querySelectorAll('.gtu-selected-pair td:first-child')].every(x=>x.textContent==='1')")
     assert not errors, errors
     assert not c.messages.showerror.called, c.messages.showerror.call_args
-    print('PASS: two subtabs; independent period ranks; shared background previews; table/dropdown sync; 900/1200 layouts; export guard; keyboard focus; invalidation/default reset; no JSON writes')
+    print('PASS: read-only tables; independent period ranks; background previews; 900/1200 layouts; export guard; keyboard focus; invalidation/default reset')
 finally:
     window.close()
     application.processEvents()

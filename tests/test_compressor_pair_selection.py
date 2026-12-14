@@ -20,7 +20,7 @@ from compressor_preview import compressor_preview_figure
 from desktop_controller import DesktopController
 from pressure_chart import PressureChartData
 from reporting import _vna_top_context
-from result_export import DataSheetValues, save_result_workbook
+from result_export import DataSheetValues, collect_result_tables, save_result_workbook
 
 
 def fixture():
@@ -51,7 +51,7 @@ def fixture():
     raw = pd.DataFrame([['Дата', 'ВЛО, Па', 'N, МВт']] +
                        [[row.date, row.vlo, row.power_n] for row in values.itertuples()])
     chart = PressureChartData(values, periods, None, degradation_values=values, vna_top10=tables)
-    context = dict(periods=[dict(number=n, vna_top1=_vna_top_context(table),
+    context = dict(periods=[dict(number=n, compressor_algorithm=1, vna_top1=_vna_top_context(table),
                                 deltas=dict(n_priv='1', b_priv='2', eta_gtu_pp='3'))
                            for n, table in enumerate(tables, 1)], economics=dict(total=123))
     return CalculationSnapshot(DataSheetValues(raw, 0),
@@ -61,30 +61,34 @@ def fixture():
 
 class PairSelectionTest(unittest.TestCase):
     def test_algorithm_switch_remembers_choices_and_changes_only_compressor_exports(self):
-        original=fixture().with_compressor_pair(2,3)
+        original=fixture().with_compressor_pair(1,3).with_compressor_pair(2,3)
         tables=[table.copy(deep=True) for table in original.pressure_chart.vna_top10]
         for table in tables:
             table['plot_points']=2
-        second=original.with_compressor_algorithm(2,tables).with_compressor_pair(1,2)
-        self.assertEqual(second.pressure_chart.compressor_algorithm,2)
-        self.assertEqual(second.pressure_chart.compressor_pair_ranks,{1:2})
+        second=original.with_compressor_algorithm(1,2,tables).with_compressor_pair(1,2)
+        self.assertEqual(second.pressure_chart.compressor_algorithms,{1:2})
+        self.assertEqual(second.pressure_chart.compressor_pair_ranks,{1:2,2:3})
         self.assertEqual(second.report_data['periods'][0]['vna_top1']['rank'],'2')
-        self.assertEqual(second.report_data['periods'][1]['vna_top1']['rank'],'1')
-        self.assertTrue(all('Алгоритм 2' in title for title,_ in second.sections[1:]))
-        self.assertTrue(all('plot_points' in table for _,table in second.sections[1:]))
+        self.assertEqual(second.report_data['periods'][0]['compressor_algorithm'],2)
+        self.assertEqual(second.report_data['periods'][1:], original.report_data['periods'][1:])
+        self.assertIn('Алгоритм 2', second.sections[1][0])
+        self.assertIn('plot_points', second.sections[1][1])
+        self.assertEqual(second.sections[2:], original.sections[2:])
+        self.assertIs(second.pressure_chart.vna_top10[1],original.pressure_chart.vna_top10[1])
         self.assertIs(second.sections[0],original.sections[0])
         for name in ('data','book_profile','input_files'):
             self.assertIs(getattr(second,name),getattr(original,name))
         for name in ('values','periods','degradation_values','rh_values','rh_results'):
             self.assertIs(getattr(second.pressure_chart,name),getattr(original.pressure_chart,name))
         self.assertEqual(second.report_data['economics'],original.report_data['economics'])
-        restored=second.with_compressor_algorithm(1)
-        self.assertIs(restored.pressure_chart.vna_top10,original.pressure_chart.vna_top10)
-        self.assertEqual(restored.pressure_chart.compressor_pair_ranks,{2:3})
+        restored=second.with_compressor_algorithm(1,1)
+        self.assertTrue(all(actual is expected for actual,expected in
+                            zip(restored.pressure_chart.vna_top10,original.pressure_chart.vna_top10)))
+        self.assertEqual(restored.pressure_chart.compressor_pair_ranks,{1:3,2:3})
         self.assertEqual(restored.report_data['periods'],original.report_data['periods'])
         self.assertEqual([title for title,_ in restored.sections],[title for title,_ in original.sections])
-        again=restored.with_compressor_algorithm(2)
-        self.assertEqual(again.pressure_chart.compressor_pair_ranks,{1:2})
+        again=restored.with_compressor_algorithm(1,2)
+        self.assertEqual(again.pressure_chart.compressor_pair_ranks,{1:2,2:3})
         self.assertEqual(again.report_data['periods'],second.report_data['periods'])
         self.assertNotIn('compressor_algorithm',original.report_data)
 
@@ -94,43 +98,74 @@ class PairSelectionTest(unittest.TestCase):
         values=original.pressure_chart.degradation_values.copy()
         values['t']=np.arange(len(values))*10.
         tables=calculate_density_top10(values,original.pressure_chart.periods)
-        second=original.with_compressor_algorithm(2,tables)
+        second=original.with_compressor_algorithm(2,2,tables)
         self.assertTrue(all(table.empty for table in tables))
-        self.assertFalse(prepare_compressor_plots(second.pressure_chart.degradation_values,
-            second.pressure_chart.periods,second.pressure_chart.vna_top10))
-        self.assertTrue(all(period['vna_top1']['rank']=='—' for period in second.report_data['periods']))
-        self.assertTrue(all('2/3' in table.iloc[0,0] for _,table in second.sections[1:]))
-        self.assertEqual(second.with_compressor_algorithm(1).report_data['periods'],original.report_data['periods'])
+        plots=prepare_compressor_plots(second.pressure_chart.degradation_values,
+            second.pressure_chart.periods,second.pressure_chart.vna_top10)
+        self.assertEqual([plot.period for plot in plots],[1,3])
+        self.assertEqual([p['vna_top1']['rank'] for p in second.report_data['periods']],['1','—','1'])
+        self.assertIn('2/3', second.sections[2][1].iloc[0,0])
+        self.assertEqual(second.with_compressor_algorithm(2,1).report_data['periods'],original.report_data['periods'])
 
-    def test_second_algorithm_excel_charts_match_word_and_actual_point_counts(self):
+    def test_method_two_can_supply_a_period_without_an_initial_table(self):
+        from dataclasses import replace
+        from vna_density import calculate_density_top10
+        original = fixture()
+        chart = original.pressure_chart
+        first = [table for table in chart.vna_top10 if table.attrs["period_number"] != 2]
+        sections = collect_result_tables(chart.periods, {}, first, pd.DataFrame())
+        snapshot = replace(original, sections=sections, pressure_chart=replace(chart, vna_top10=first))
+        self.assertEqual(snapshot.sections[3][1].iloc[0,0], "Нет подходящих пар.")
+        tables = calculate_density_top10(chart.degradation_values, chart.periods)
+        second = snapshot.with_compressor_algorithm(2,2,tables)
+        self.assertIn("Алгоритм 2", second.sections[3][0])
+        self.assertIn("plot_points", second.sections[3][1])
+        self.assertEqual(second.report_data["periods"][1]["vna_top1"]["rank"], "1")
+        restored = second.with_compressor_algorithm(2,1)
+        self.assertEqual(restored.sections[3][0], snapshot.sections[3][0])
+        self.assertEqual(restored.sections[3][1].iloc[0,0], "Нет подходящих пар.")
+        self.assertEqual(restored.report_data["periods"][1]["vna_top1"]["rank"], "—")
+
+    def test_mixed_excel_charts_match_word_and_actual_point_counts(self):
         from vna_density import calculate_density_top10
         from tempfile import TemporaryDirectory
         original=fixture()
         chart=original.pressure_chart
         tables=calculate_density_top10(chart.degradation_values,chart.periods)
-        snapshot=original.with_compressor_algorithm(2,tables)
+        snapshot=(original.with_compressor_pair(1,2).with_compressor_algorithm(2,2,tables)
+                  .with_compressor_pair(3,3))
+        active=snapshot.pressure_chart
         with TemporaryDirectory() as directory:
             path=Path(directory)/'second.xlsx'
             save_result_workbook(snapshot.data,snapshot.sections,path,pressure_chart=snapshot.pressure_chart)
             book=load_workbook(path)
             self.addCleanup(book.close)
             charts=book['Графики']._charts[-3:]
-            plots=prepare_compressor_plots(chart.degradation_values,chart.periods,tables)
-            for index,(table,plot,graph) in enumerate(zip(tables,plots,charts)):
-                self.assertEqual(table.iloc[0].plot_points,len(plot.points))
+            plots=prepare_compressor_plots(chart.degradation_values,chart.periods,active.vna_top10,
+                                           active.compressor_pair_ranks,algorithms=active.compressor_algorithms)
+            self.assertEqual([(plot.algorithm,plot.pair_rank) for plot in plots], [(1,2),(2,1),(1,3)])
+            texts = [cell.value for row in book['Графики'] for cell in row if isinstance(cell.value, str)]
+            for index,(plot,graph) in enumerate(zip(plots,charts)):
+                self.assertTrue(any(f'Период {plot.period}.' in text and
+                                    f'TOP-{plot.pair_rank} ВНА · Алгоритм {plot.algorithm}' in text for text in texts))
                 actual=[point.v for point in graph.series[0].yVal.numRef.numCache.pt]
                 np.testing.assert_allclose(actual,plot.points.eta)
-                self.assertEqual(snapshot.report_data['periods'][index]['vna_top1']['point_1']['date'],
-                                 table.iloc[0].date_1.strftime('%d-%m-%Y %H:%M'))
+                period = snapshot.report_data['periods'][index]
+                self.assertEqual(period['compressor_algorithm'],plot.algorithm)
+                self.assertEqual(period['vna_top1']['point_1']['date'],plot.top.date_1.strftime('%d-%m-%Y %H:%M'))
+                self.assertEqual(period['vna_top1']['point_2']['date'],plot.top.date_2.strftime('%d-%m-%Y %H:%M'))
 
     def test_invalid_algorithm_and_uncalculated_second_variant(self):
         original=fixture()
         for value in (True,1.,'2',None,0,3):
             with self.subTest(value=value),self.assertRaises(ValueError):
-                original.with_compressor_algorithm(value)
+                original.with_compressor_algorithm(1,value)
+        for period in (0,4,True,1.,'1',None):
+            with self.subTest(period=period),self.assertRaisesRegex(ValueError,'принятый период'):
+                original.with_compressor_algorithm(period,1)
         with self.assertRaisesRegex(ValueError,'ещё не рассчитан'):
-            original.with_compressor_algorithm(2)
-        self.assertIs(original.with_compressor_algorithm(1),original)
+            original.with_compressor_algorithm(1,2)
+        self.assertIs(original.with_compressor_algorithm(1,1),original)
 
     def test_candidate_counts_are_filtered_plot_points_not_window_counts(self):
         chart = fixture().pressure_chart
@@ -266,7 +301,7 @@ class DesktopPairSelectionTest(unittest.TestCase):
         self.assertEqual(c.views['top10']['mode'], 'table')
         with patch('desktop_controller.threading.Thread') as thread:
             c.dispatch('compressorPair', json.dumps(dict(period=2, rank=3)))
-            thread.assert_not_called()  # Preview is lazy, table selection needs no worker.
+            thread.assert_not_called()  # Preview is lazy.
         snapshot = c.last_result
         self.assertEqual(snapshot.pressure_chart.compressor_pair_ranks, {2: 3})
         self.assertEqual([x['selected_rank'] for x in c.views['top10']['tables']], [1, 3, 1])
@@ -283,22 +318,27 @@ class DesktopPairSelectionTest(unittest.TestCase):
         c=self.controller
         before=c.last_result.with_compressor_pair(2,3)
         c.last_result=before
-        c.dispatch('compressorAlgorithm',json.dumps(dict(algorithm=2)))
+        c.dispatch('compressorAlgorithm',json.dumps(dict(period=1,algorithm=2)))
         self.assertTrue(c.calculation_running)
+        self.assertEqual([card['pending'] for card in c.views['top10']['tables']],[True,False,False])
         deadline=time.monotonic()+10
         while c.calculation_running and time.monotonic()<deadline:
             _application.processEvents()
             time.sleep(.005)
         self.assertFalse(c.calculation_running)
-        self.assertEqual(c.views['top10']['algorithm'],2)
-        self.assertTrue(all(len(table)==1 for table in c.last_result.pressure_chart.vna_top10))
-        self.assertTrue(all(table.iloc[0].plot_points==2 for table in c.last_result.pressure_chart.vna_top10))
+        self.assertEqual([card['algorithm'] for card in c.views['top10']['tables']],[2,1,1])
+        self.assertEqual([len(table) for table in c.last_result.pressure_chart.vna_top10],[1,3,3])
+        self.assertEqual(c.last_result.pressure_chart.vna_top10[0].iloc[0].plot_points,2)
         self.assertIsNone(c._compressor_algorithm_job)
         with patch('desktop_controller.threading.Thread') as thread:
-            c.select_compressor_algorithm(1)
+            c.select_compressor_algorithm(1,1)
             self.assertEqual(c.last_result.pressure_chart.compressor_pair_ranks,{2:3})
-            c.select_compressor_algorithm(2)
+            c.select_compressor_algorithm(3,2)
+            self.assertEqual([card['algorithm'] for card in c.views['top10']['tables']],[1,1,2])
             thread.assert_not_called()
+        old = c.last_result
+        c.dispatch('compressorPair',json.dumps(dict(period=3,algorithm=1,rank=2)))
+        self.assertIs(c.last_result,old)
         c.messages.showerror.assert_not_called()
 
     def test_algorithm_guards_and_stale_completion_do_not_replace_new_results(self):
@@ -306,25 +346,27 @@ class DesktopPairSelectionTest(unittest.TestCase):
         before=c.last_result
         for flag in ('calculation_running','export_running'):
             setattr(c,flag,True)
-            c.select_compressor_algorithm(2)
+            c.select_compressor_algorithm(1,2)
             self.assertIs(c.last_result,before)
             setattr(c,flag,False)
         with patch('desktop_controller.threading.Thread'):
-            c.select_compressor_algorithm(2)
+            c.select_compressor_algorithm(1,2)
             old_job=c._compressor_algorithm_job
             self.assertTrue(c.calculation_running)
             c._invalidate_results()
             self.assertFalse(c.calculation_running)
             c.last_result=fixture()
             new=c.last_result
-            c.select_compressor_algorithm(2)
+            c.select_compressor_algorithm(3,2)
+            c._algorithm_progress(old_job,"Устаревший прогресс")
+            self.assertNotIn("Устаревший прогресс",c.logs)
             c._finish_compressor_algorithm(dict(snapshot=before,job=old_job,tables=[],seconds=0))
             self.assertIs(c.last_result,new)
             self.assertTrue(c.calculation_running)
             c._finish_compressor_algorithm(dict(snapshot=new,job=c._compressor_algorithm_job,error='QA failure',seconds=0))
             self.assertFalse(c.calculation_running)
             self.assertIs(c.last_result,new)
-            self.assertEqual(c.last_result.pressure_chart.compressor_algorithm,1)
+            self.assertEqual(c.last_result.pressure_chart.compressor_algorithms,{})
             c.messages.showerror.assert_called_once()
 
     def test_all_dropdown_counts_are_ready_before_preview_and_cached(self):
@@ -347,11 +389,11 @@ class DesktopPairSelectionTest(unittest.TestCase):
         c = self.controller
         before = c.last_result
         c.select_compressor_pair(2, 2)
-        c._finish_compressor_previews(dict(snapshot=before, images={(2, 1): dict(src='stale')}))
+        c._finish_compressor_previews(dict(snapshot=before, images={(2, 1, 1): dict(src='stale')}))
         self.assertFalse(c._compressor_preview_cache)
         c._invalidate_results()
         self.assertIsNone(c.last_result)
-        c._finish_compressor_previews(dict(snapshot=before, images={(2, 1): dict(src='stale')}))
+        c._finish_compressor_previews(dict(snapshot=before, images={(2, 1, 1): dict(src='stale')}))
         self.assertNotIn('top10', c.views)
         c.last_result = fixture()
         c._show_top10_tables(c.last_result.pressure_chart.vna_top10)
@@ -359,18 +401,30 @@ class DesktopPairSelectionTest(unittest.TestCase):
         self.assertEqual([x['selected_rank'] for x in c.views['top10']['tables']], [1, 1, 1])
 
     def test_real_background_preview_finishes_without_touching_snapshot(self):
+        from vna_density import calculate_density_top10
+
         c = self.controller
         snapshot = c.last_result
         c.dispatch('top10Mode', json.dumps(dict(mode='graphs')))
-        deadline = time.monotonic()+12
-        while c._compressor_preview_busy and time.monotonic() < deadline:
-            _application.processEvents()
-            time.sleep(.01)
-        self.assertFalse(c._compressor_preview_busy)
+        def wait_preview():
+            deadline = time.monotonic()+12
+            while c._compressor_preview_busy and time.monotonic() < deadline:
+                _application.processEvents()
+                time.sleep(.01)
+            self.assertFalse(c._compressor_preview_busy)
+        wait_preview()
         self.assertIs(c.last_result, snapshot)
         self.assertEqual(len(c._compressor_preview_cache), 3)
         self.assertTrue(all(x['preview'].get('src', '').startswith('data:image/png;base64,')
                             for x in c.views['top10']['tables']))
+        other = c._compressor_preview_cache[2,1,1]
+        chart = snapshot.pressure_chart
+        tables = calculate_density_top10(chart.degradation_values, chart.periods)
+        c._choose_compressor_algorithm(1,2,tables)
+        wait_preview()
+        self.assertIn((1,1,1),c._compressor_preview_cache)
+        self.assertIs(c.views['top10']['tables'][0]['preview'],c._compressor_preview_cache[1,2,1])
+        self.assertIs(c.views['top10']['tables'][1]['preview'],other)
 
 
 if __name__ == '__main__':

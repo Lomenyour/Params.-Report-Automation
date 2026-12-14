@@ -533,6 +533,7 @@ def build_report_data(
                 ),
             },
             "deltas": _period_delta_context(delta_table, index),
+            "compressor_algorithm": 1,
             "vna_top1": _vna_top_context(
                 vna_by_period.get(index), unit
             ),

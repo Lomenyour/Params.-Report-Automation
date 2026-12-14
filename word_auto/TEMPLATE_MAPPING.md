@@ -383,13 +383,15 @@ Excel «Данные» сохраняются отдельно и не подм�
 
 | Тег Word | Назначение |
 |---|---|
-| {{ economics.thresholds_description }} | Текст местных порогов Nприв/ВНА каждого периода |
+| {{ economics.thresholds_description }} | Местные интервалы Nприв и ВНА каждого периода |
 | {{ economics.method_note }} | Пояснение метода или необходимость пересчёта старого JSON |
 | {{ economics.annualization_hours.underproduction }} | Сумма часов, прошедших местные пороги и качество мощности; знаменатель годовой недовыработки |
 | {{ economics.annualization_hours.fuel }} | Сумма часов, прошедших местные пороги и качество расхода; знаменатель годового перерасхода |
 
-`economics.periods` содержит список с `number`, `power_threshold_mw`,
-`vna_threshold_percent`, `underproduction_hours`, `fuel_hours`, `status`.
+`economics.periods` содержит список с `number`, нижними границами
+`power_threshold_mw` и `vna_threshold`, верхними границами `power_upper_mw`
+и `vna_upper`, полями `vna_threshold_percent`, `underproduction_hours`,
+`fuel_hours` и `status`. Для ВНА используются единицы принятого канала.
 Годовые величины = соответствующие потери × 8760 / соответствующие часы.
 Нет регрессии/пригодных часов — «—». `summary.nominal_power_hours` и
 `summary.nominal_vna_hours` сохраняют смысл общей справочной наработки РХ;

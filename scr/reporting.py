@@ -22,6 +22,7 @@ from docxtpl import DocxTemplate
 from jinja2 import Environment, StrictUndefined
 from project_paths import OUTPUT_DIR
 from data_loader import RECORD_HOURS
+from economics import POWER_UPPER, VNA_UPPER, format_economics_interval
 from periods import period_bounds, select_period_data
 from vna_units import vna_unit
 
@@ -387,25 +388,32 @@ def _economics_context(economics_result, nominal_power=None):
         power_threshold = economics_result.get('power_threshold')
     if power_threshold is None:
         power_threshold = economics_result.get("power_threshold")
+    period_rows = economics_result.get('periods', [])
+    vna_lower_key = f'Порог ВНА, {unit}'
+    vna_upper_key = VNA_UPPER.format(unit=unit)
     economic_periods = [{
         'number': int(row['Период']),
         'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), None),
-        'vna_threshold': _number(row.get(f'Порог ВНА, {unit}'), None),
+        'power_upper_mw': _number(row.get(POWER_UPPER), None),
+        'vna_threshold': _number(row.get(vna_lower_key), None),
+        'vna_upper': _number(row.get(vna_upper_key), None),
         'vna_threshold_percent': _number(row.get('Порог ВНА, %'), None),
         'underproduction_hours': _number(row.get('Учтено для недовыработки, ч'), 1),
         'fuel_hours': _number(row.get('Учтено для перерасхода, ч'), 1),
         'status': row.get('Статус расчёта', ''),
-    } for row in economics_result.get('periods', [])]
-    thresholds_description = '; '.join(
-        f'период {row["number"]}: Nприв ≥ {row["power_threshold_mw"]} МВт, '
-        f'ВНА ≥ {row["vna_threshold"]} {unit}' for row in economic_periods)
+    } for row in period_rows]
+    thresholds_description = ' '.join(
+        f'Период {int(row["Период"])}. '
+        f'{format_economics_interval("Nприв", row.get("Порог Nприв, МВт"), row.get(POWER_UPPER), "МВт")}, '
+        f'{format_economics_interval("ВНА", row.get(vna_lower_key), row.get(vna_upper_key), unit)}.'
+        for row in period_rows)
     annual_hours = economics_result.get('annualization_hours') or {}
     method_note = ('Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
                    'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.')
     return {
         'method': economics_result.get('method', 'legacy'),
         'periods': economic_periods,
-        'thresholds_description': ('Пороги: ' + thresholds_description + '.') if thresholds_description else '',
+        'thresholds_description': thresholds_description,
         'method_note': ' '.join(filter(None, (method_note, economics_result.get('fuel_analysis_note')))),
         'annualization_hours': {
             'underproduction': _number(annual_hours.get('underproduction'), 1),

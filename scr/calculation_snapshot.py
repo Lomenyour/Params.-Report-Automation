@@ -70,7 +70,7 @@ class CalculationSnapshot:
         if chart is None or chart.rh_values is None or self.station_tariffs is None or self.regression_date_column is None:
             raise ValueError("Сначала выполните расчёт экономики.")
         thresholds = {number: values for number, values in thresholds.items()
-                      if values.power is not None or values.vna is not None}
+                      if values.active}
         if thresholds == self.local_economics_thresholds:
             return self
         windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, self.vna_regression_choices)

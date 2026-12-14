@@ -9,6 +9,8 @@ from unittest.mock import Mock
 import pandas as pd
 
 ROOT=Path(__file__).resolve().parents[1]
+QA_OUTPUT=ROOT/'build_test/economic_intervals_20261214'
+QA_OUTPUT.mkdir(parents=True, exist_ok=True)
 sys.path[:0]=[str(ROOT/'scr'),str(ROOT/'tests')]
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -65,7 +67,7 @@ try:
         assert js("document.querySelector('.gtu-view-viewport').scrollWidth>document.querySelector('.gtu-view-viewport').clientWidth")
         js("document.querySelector('.gtu-view-viewport').scrollLeft=10000")
         pump(.1)
-        window.view.grab().save(str(ROOT/f'build_test/period_economics_qa_20261112/economics-{width}.png'))
+        window.view.grab().save(str(QA_OUTPUT/f'economics-{width}.png'))
 
     station = c.station_repository.get_station('syz_tec')
     c.station_var.set(station.name)
@@ -105,13 +107,30 @@ try:
     js(f'{open_button}.click()')
     wait("document.querySelector('.gtu-dialog')?.dataset.kind==='economicsThresholds'")
     assert js("document.querySelector('[data-threshold=vna]').value==='63,25'")
+    c.messages.showerror.reset_mock()
+    js("document.querySelector('[data-threshold=power_upper]').value='118';document.querySelector('.gtu-dialog .gtu-primary').click()")
+    pump(.15)
+    assert c.messages.showerror.called and c.dialog is not None
+    assert 'меньше нижней' in c.messages.showerror.call_args.args[1]
+    js("""document.querySelector('[data-threshold=power]').value='';
+    document.querySelector('[data-threshold=power_upper]').value='119';
+    document.querySelector('[data-threshold=vna]').value='';
+    document.querySelector('[data-threshold=vna_upper]').value='63,5';
+    document.querySelector('.gtu-dialog .gtu-primary').click()""")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table').textContent.includes('Верхняя граница Nприв')")
+    assert c.last_result.local_economics_thresholds == {1: LocalEconomicsThresholds(power_upper=119., vna_upper=63.5)}
+    assert dict(c.last_result.sections)['Экономика'].iloc[0][POWER_HOURS] == .5
+
+    js(f'{open_button}.click()')
+    wait("document.querySelector('.gtu-dialog')?.dataset.kind==='economicsThresholds'")
+    assert js("document.querySelector('[data-threshold=vna_upper]').value==='63,5'")
     window.resize(900,600)
     pump(.2)
     assert js("""(()=>{const dialog=document.querySelector('.gtu-dialog').getBoundingClientRect();
       return dialog.left>=0 && dialog.top>=0 && dialog.right<=innerWidth && dialog.bottom<=innerHeight;})()""")
-    screenshot = ROOT/'build_test/vna_economics_thresholds_20261209'
-    screenshot.mkdir(parents=True, exist_ok=True)
-    window.view.grab().save(str(screenshot/'economics_thresholds_900.png'))
+    assert js("""Math.abs(document.querySelector('[data-threshold=power]').getBoundingClientRect().top
+      - document.querySelector('[data-threshold=power_upper]').getBoundingClientRect().top)<1""")
+    window.view.grab().save(str(QA_OUTPUT/'economics_thresholds_900.png'))
     js("document.querySelectorAll('[data-threshold=vna]')[1].value='105';document.querySelector('.gtu-dialog .gtu-primary').click()")
     wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table').textContent.includes('105.000')")
     assert c.last_result.local_economics_thresholds[3] == LocalEconomicsThresholds(vna=105.)
@@ -120,7 +139,7 @@ try:
     js(f'{open_button}.click()')
     wait("document.querySelector('.gtu-dialog')?.dataset.kind==='economicsThresholds'")
     js("[...document.querySelectorAll('.gtu-dialog input')].forEach(input=>input.value='');document.querySelector('.gtu-dialog .gtu-primary').click()")
-    wait("!document.querySelector('.gtu-dialog') && !document.querySelector('.gtu-data-table').textContent.includes('63.250')")
+    wait("!document.querySelector('.gtu-dialog') && !document.querySelector('.gtu-data-table').textContent.includes('Верхняя граница Nприв')")
     assert not c.last_result.local_economics_thresholds
     pd.testing.assert_frame_equal(dict(c.last_result.sections)['Экономика'],dict(original.sections)['Экономика'])
 
@@ -153,6 +172,6 @@ try:
     wait("!document.querySelector('.gtu-dialog') && !document.querySelector('.gtu-data-table').textContent.includes('точка представляет 1 ч')")
     assert not c.last_result.analysis_selection.active
     assert not errors,errors
-    print('PASS: economy table, local thresholds, analysis selection from empty RH and reset')
+    print('PASS: economy table, local closed ranges, analysis selection from empty RH and reset')
 finally:
     window.close();app.processEvents()

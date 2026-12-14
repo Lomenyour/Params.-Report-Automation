@@ -1,7 +1,7 @@
 """Потери по местным порогам каждого периода и пригодным получасовым строкам."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -20,6 +20,8 @@ WORKING_SHARE = .80
 ANNUAL_HOURS = 8760.0
 POWER_HOURS = 'Учтено для недовыработки, ч'
 FUEL_HOURS = 'Учтено для перерасхода, ч'
+POWER_UPPER = 'Верхняя граница Nприв, МВт'
+VNA_UPPER = 'Верхняя граница ВНА, {unit}'
 ECONOMICS_COLUMNS = [
     'Период', 'Начало', 'Конец', 'Недовыработка, МВт·ч', 'Недовыработка, руб',
     'Перерасход, нм³', 'Перерасход, руб', 'Общие издержки, руб', 'Наработка, ч',
@@ -31,9 +33,27 @@ ECONOMICS_COLUMNS = [
 class LocalEconomicsThresholds:
     power: float | None = None
     vna: float | None = None
+    power_upper: float | None = None
+    vna_upper: float | None = None
+
+    @property
+    def active(self):
+        return any(value is not None for value in (self.power, self.vna, self.power_upper, self.vna_upper))
+
+    def _validate_order(self):
+        for label, lower, upper in (('Nприв', self.power, self.power_upper),
+                                    ('ВНА', self.vna, self.vna_upper)):
+            if lower is not None and upper is not None and upper < lower:
+                raise ValueError(f'Верхняя граница {label} ({upper:g}) меньше нижней ({lower:g}).')
+
+    def resolve(self, automatic):
+        limits = replace(self, power=automatic.power if self.power is None else self.power,
+                         vna=automatic.vna if self.vna is None else self.vna)
+        limits._validate_order()
+        return limits
 
     @classmethod
-    def from_values(cls, power, vna, unit):
+    def from_values(cls, power, vna, unit, *, power_upper=None, vna_upper=None):
         def number(value, label):
             if value is None or (isinstance(value, str) and not value.strip()):
                 return None
@@ -42,18 +62,37 @@ class LocalEconomicsThresholds:
                     raise ValueError
                 result = float(str(value).strip().replace(',', '.'))
             except ValueError as error:
-                raise ValueError(f'Введите число для порога {label}.') from error
+                raise ValueError(f'Введите число для границы {label}.') from error
             if not np.isfinite(result):
-                raise ValueError(f'Введите конечное число для порога {label}.')
+                raise ValueError(f'Введите конечное число для границы {label}.')
             return result
 
         power = number(power, 'Nприв')
         vna = number(vna, 'ВНА')
-        if power is not None and power < 0:
-            raise ValueError('Порог Nприв должен быть неотрицательным.')
-        if unit == '%' and vna is not None and not 0 <= vna <= VNA_PERCENT_MAX:
-            raise ValueError(f'Порог ВНА должен быть в диапазоне от 0 до {VNA_PERCENT_MAX} %.')
-        return cls(power, vna)
+        power_upper = number(power_upper, 'Nприв')
+        vna_upper = number(vna_upper, 'ВНА')
+        if any(value is not None and value < 0 for value in (power, power_upper)):
+            raise ValueError('Границы Nприв должны быть неотрицательными.')
+        if unit == '%' and any(value is not None and not 0 <= value <= VNA_PERCENT_MAX
+                               for value in (vna, vna_upper)):
+            raise ValueError(f'Границы ВНА должны быть в диапазоне от 0 до {VNA_PERCENT_MAX} %.')
+        limits = cls(power, vna, power_upper, vna_upper)
+        limits._validate_order()
+        return limits
+
+
+def format_economics_interval(label, lower, upper, unit):
+    numbers = [pd.to_numeric(value.replace(',', '.') if isinstance(value, str) else value, errors='coerce')
+               for value in (lower, upper)]
+    low, high = (f'{value:.12g}'.replace('.', ',') if pd.notna(value) and np.isfinite(value) else ''
+                 for value in numbers)
+    if low and high:
+        return f'{low} ≤ {label} ≤ {high} {unit}'
+    if low:
+        return f'{label} ≥ {low} {unit}'
+    if high:
+        return f'{label} ≤ {high} {unit}'
+    return f'{label} — границы недоступны'
 
 
 def _num(data, name):
@@ -164,12 +203,14 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     combined = _merge_vna(combined, vna_data, location)
     unit = vna_unit(combined)
     vna_column = f'Порог ВНА, {unit}'
+    vna_upper_column = VNA_UPPER.format(unit=unit)
     local_thresholds = local_thresholds or {}
     period_numbers = set(periods_df.get('period', ()))
     if any(type(number) is not int or number not in period_numbers for number in local_thresholds):
         raise ValueError('Порог указан для периода вне текущего расчёта.')
     local_thresholds = {
-        number: LocalEconomicsThresholds.from_values(values.power, values.vna, unit)
+        number: LocalEconomicsThresholds.from_values(values.power, values.vna, unit,
+                                                     power_upper=values.power_upper, vna_upper=values.vna_upper)
         for number, values in local_thresholds.items()
     }
     if not periods_df.empty:
@@ -219,12 +260,13 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         working = np.isfinite(power) & (power > LOW_POWER) & ~power_excluded
         power_distribution, auto_power = build_power_distribution(part.loc[working])
         vna_distribution, auto_vna = build_vna_distribution(part)
-        automatic_thresholds[number] = LocalEconomicsThresholds(auto_power, auto_vna)
-        override = local_thresholds.get(number, LocalEconomicsThresholds())
-        n_limit = auto_power if override.power is None else override.power
-        vna_limit = auto_vna if override.vna is None else override.vna
-        n_limit = np.nan if n_limit is None else float(n_limit)
-        vna_limit = np.nan if vna_limit is None else float(vna_limit)
+        automatic = automatic_thresholds[number] = LocalEconomicsThresholds(auto_power, auto_vna)
+        try:
+            limits = local_thresholds.get(number, LocalEconomicsThresholds()).resolve(automatic)
+        except ValueError as error:
+            raise ValueError(f'Период {number}. {error}') from error
+        n_limit = np.nan if limits.power is None else float(limits.power)
+        vna_limit = np.nan if limits.vna is None else float(limits.vna)
         for name, table in (('power', power_distribution), ('vna', vna_distribution)):
             table = table.copy(); table.insert(0, 'Период', number)
             distributions.append((name, table))
@@ -271,6 +313,10 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         k_b, _, b_count = _ols(b[fuel_quality & fuel_interval], tau[fuel_quality & fuel_interval])
         thresholds_known = np.isfinite(n_limit) and np.isfinite(vna_limit)
         regime = working & vna_valid & (power >= n_limit) & (vna >= vna_limit)
+        if limits.power_upper is not None:
+            regime &= power <= limits.power_upper
+        if limits.vna_upper is not None:
+            regime &= vna <= limits.vna_upper
         n_mask, b_mask = regime & power_quality, regime & fuel_quality
         n_hours, b_hours = float(n_mask.sum() * DT_HOURS), float(b_mask.sum() * fuel_dt)
         gas_tau = tau - tau[fuel_quality][0] if fuel_scoped and fuel_quality.any() else tau
@@ -310,6 +356,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
             'Недовыработка, МВт·ч': n_mwh, 'Недовыработка, руб': n_money,
             'Перерасход, нм³': b_nm3, 'Перерасход, руб': b_money, 'Общие издержки, руб': n_money + b_money,
             'Порог Nприв, МВт': n_limit, vna_column: vna_limit,
+            POWER_UPPER: limits.power_upper, vna_upper_column: limits.vna_upper,
             POWER_HOURS: n_hours, FUEL_HOURS: b_hours,
             'Статус расчёта': f'Мощность: {n_status}; газ: {b_status}',
             'k_Nприв': k_n, 'k_bприв': k_b, 'точек регрессии N': n_count,
@@ -364,6 +411,10 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         {'Период': 'Учтённые часы перерасхода: местные пороги и качество', 'Наработка, ч': b_hours},
     ] if periods else []
     columns = [vna_column if column == 'Порог ВНА, %' else column for column in ECONOMICS_COLUMNS]
+    if any(limits.power_upper is not None for limits in local_thresholds.values()):
+        columns.insert(columns.index('Порог Nприв, МВт') + 1, POWER_UPPER)
+    if any(limits.vna_upper is not None for limits in local_thresholds.values()):
+        columns.insert(columns.index(vna_column) + 1, vna_upper_column)
     notes = []
     if analysis.fuel.active:
         notes.append(f'Перерасход по достоверному расходу: {analysis.fuel.dates.label}.')
@@ -397,8 +448,9 @@ def print_economics(result):
     vna_column = f'Порог ВНА, {unit}'
     for period in result['periods']:
         quality = period['quality']
-        print(f'Период {period["Период"]}: Nприв ≥ {period["Порог Nприв, МВт"]:g} МВт; '
-              f'ВНА ≥ {period[vna_column]:g} {unit}; {period["Статус расчёта"]}.')
+        power = format_economics_interval('Nприв', period['Порог Nприв, МВт'], period.get(POWER_UPPER), 'МВт')
+        vna = format_economics_interval('ВНА', period[vna_column], period.get(VNA_UPPER.format(unit=unit)), unit)
+        print(f'Период {period["Период"]}. {power}, {vna}. {period["Статус расчёта"]}.')
         print(f'  Контроль: {quality}')
     display = result['table'].copy()
     numeric = display.select_dtypes(include='number').columns

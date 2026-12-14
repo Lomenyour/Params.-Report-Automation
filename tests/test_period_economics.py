@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scr'))
-from economics import LocalEconomicsThresholds, calculate_economics, POWER_HOURS, FUEL_HOURS
+from economics import LocalEconomicsThresholds, calculate_economics, POWER_HOURS, FUEL_HOURS, POWER_UPPER, VNA_UPPER
 from degradation_filters import DegradationFilter
 from data_assembly import AssembledData, apply_economic_columns
 
@@ -203,6 +203,43 @@ class PeriodEconomicsTest(unittest.TestCase):
             calculate(both, local_thresholds={1:LocalEconomicsThresholds(vna=105.01)})
         self.assertEqual(LocalEconomicsThresholds.from_values('', '-4,2', '°'),
                          LocalEconomicsThresholds(vna=-4.2))
+
+    def test_closed_economic_ranges_filter_both_losses_and_keep_the_fit(self):
+        from reporting import _economics_context
+
+        data = fixture(6).assign(vna=[86.5, 86.5, 86.6, 86.2, 86.3, 86.45])
+        baseline = calculate(data)
+        limits = LocalEconomicsThresholds.from_values('98', '86,3', '%',
+                                                      power_upper='99,5', vna_upper='86,5')
+        result = calculate(data, local_thresholds={1: limits})
+        for key in ('power_eligible', 'fuel_eligible'):
+            self.assertEqual(result['row_losses'][key].tolist(), [False, True, False, False, True, False])
+        np.testing.assert_allclose(result['row_losses'].power_loss_mwh, [0, .25, 0, 0, 1, 0])
+        np.testing.assert_allclose(result['row_losses'].fuel_loss_nm3, [0, 49.75, 0, 0, 196, 0])
+        period = result['periods'][0]
+        for key in ('k_Nприв', 'k_bприв'):
+            self.assertEqual(period[key], baseline['periods'][0][key])
+        self.assertEqual(result['annualization_hours'], {'underproduction': 1., 'fuel': 1.})
+        self.assertEqual(result['table'].iloc[0][POWER_UPPER], 99.5)
+        self.assertEqual(result['table'].iloc[0][VNA_UPPER.format(unit='%')], 86.5)
+        self.assertNotIn(POWER_UPPER, baseline['table'])
+        context = _economics_context(result)
+        self.assertIn('98 ≤ Nприв ≤ 99,5 МВт', context['thresholds_description'])
+        self.assertIn('86,3 ≤ ВНА ≤ 86,5 %', context['thresholds_description'])
+
+    def test_open_and_single_value_ranges_and_validation(self):
+        data = fixture(6)
+        result = calculate(data, local_thresholds={1: LocalEconomicsThresholds(power_upper=99)})
+        self.assertEqual(result['row_losses'].power_eligible.tolist(), [False, False, True, True, True, True])
+        self.assertEqual(result['periods'][0]['Порог Nприв, МВт'], result['automatic_thresholds'][1].power)
+        exact = LocalEconomicsThresholds(99, 86.5, 99, 86.5)
+        self.assertEqual(calculate(data, local_thresholds={1: exact})['periods'][0][POWER_HOURS], .5)
+        degree = LocalEconomicsThresholds.from_values('', '-35', '°', vna_upper='-20,5')
+        self.assertEqual(degree.vna_upper, -20.5)
+        with self.assertRaisesRegex(ValueError, '105 %'):
+            calculate(data, local_thresholds={1: LocalEconomicsThresholds(vna_upper=105.1)})
+        with self.assertRaisesRegex(ValueError, 'Период 1.*меньше нижней'):
+            calculate(data, local_thresholds={1: LocalEconomicsThresholds(power_upper=80.)})
 
     def test_word_local_thresholds_hours_and_missing_excel_cells(self):
         from reporting import build_report_data

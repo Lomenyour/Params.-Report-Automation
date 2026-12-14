@@ -690,28 +690,34 @@
 
   function economicsThresholdFields(body, periods, unit) {
     const localized = value => String(value ?? '').replace('.', ',');
-    body.append(element('p', 'gtu-caption', 'Пустое поле использует автоматический порог для суммирования потерь.'));
+    body.append(element('p', 'gtu-caption',
+      'Обе границы включаются. Пустое поле «От» использует автоматический порог. Пустое поле «До» оставляет интервал открытым сверху.'));
     return periods.map(({number, dates, automatic, manual}) => {
       const section = element('section', 'gtu-economics-threshold-period');
       section.append(element('h4', '', `Период ${number}`), element('small', 'gtu-caption', dates));
       const fields = element('div', 'gtu-economics-threshold-fields');
       const inputs = {};
-      for (const [key, title] of [['power', 'Nприв, МВт'], ['vna', `ВНА, ${unit}`]]) {
+      for (const [key, title, upper] of [
+        ['power', 'Nприв от (≥), МВт', false], ['power_upper', 'Nприв до (≤), МВт', true],
+        ['vna', `ВНА от (≥), ${unit}`, false], ['vna_upper', `ВНА до (≤), ${unit}`, true],
+      ]) {
         const label = element('label', '', title);
         const input = element('input', 'gtu-field');
         input.inputMode = 'decimal';
         input.value = localized(manual[key]);
-        input.placeholder = 'Авто';
-        input.setAttribute('aria-label', `Порог ${title}, период ${number}`);
+        input.placeholder = upper ? 'Открытая верхняя граница' : 'Авто';
+        input.setAttribute('aria-label', `${title}, период ${number}`);
         input.dataset.threshold = key;
-        label.append(input, element('small', 'gtu-caption',
+        label.append(input);
+        if (!upper) label.append(element('small', 'gtu-caption',
           automatic[key] === null ? 'Автопорог недоступен' : `Авто · ${localized(automatic[key])}`));
         inputs[key] = input;
         fields.append(label);
       }
       section.append(fields);
       body.append(section);
-      return () => ({period:number, power:inputs.power.value, vna:inputs.vna.value});
+      return () => ({period:number,
+        ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]))});
     });
   }
 

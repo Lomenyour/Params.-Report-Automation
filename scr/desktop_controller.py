@@ -306,7 +306,10 @@ class EconomicsThresholdsDialog(Dialog):
                 if type(number) is not int or number not in self.numbers or number in thresholds:
                     raise ValueError("Проверьте список периодов.")
                 try:
-                    thresholds[number] = LocalEconomicsThresholds.from_values(row["power"], row["vna"], self.unit)
+                    thresholds[number] = LocalEconomicsThresholds.from_values(
+                        row["power"], row["vna"], self.unit,
+                        power_upper=row.get("power_upper"), vna_upper=row.get("vna_upper"))
+                    thresholds[number].resolve(self.snapshot.automatic_economics_thresholds[number])
                 except ValueError as error:
                     raise ValueError(f"Период {number}. {error}") from error
             if set(thresholds) != self.numbers:
@@ -319,7 +322,7 @@ class EconomicsThresholdsDialog(Dialog):
             return
         self.destroy()
         overrides = {number: values for number, values in thresholds.items()
-                     if values.power is not None or values.vna is not None}
+                     if values.active}
         if overrides != self.snapshot.local_economics_thresholds:
             controller._start_snapshot_update(
                 lambda: self.snapshot.with_local_economics_thresholds(overrides), "Пересчёт экономики по местным порогам")

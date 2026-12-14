@@ -123,6 +123,7 @@ class RHToleranceStepsTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as log:
                 values,_,results,_ = run_rh(data=source,show_plots=False)
         self.assertEqual([r['k_tolerance_percent'] for r in results],[6.,7.])
+        self.assertEqual([r['variant_number'] for r in results],[1,1])
         self.assertEqual([len(r['selection_attempts']) for r in results],[2,3])
         self.assertTrue(all(r['preferred'] for r in results))
         plots = prepare_rh_plots(values,results)

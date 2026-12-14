@@ -3,7 +3,7 @@ window.GtuChoiceField = (() => {
   let active = null, serial = 0;
   const enhanced = new WeakMap();
   function close() { if (active) active(); }
-  function create({root, choices, value = '', label, editable = false, searchable = false}) {
+  function create({root, choices, value = '', label, editable = false, searchable = false, showTitle = true}) {
     const wrapper = document.createElement('div'); wrapper.className = 'gtu-choice';
     const input = document.createElement('input'); input.className = 'gtu-field';
     input.value = value; input.readOnly = !(editable || searchable); input.autocomplete = 'off';
@@ -63,7 +63,12 @@ window.GtuChoiceField = (() => {
       filtered = choices.map(item => typeof item === 'string' ? {value:item,label:item} : item)
         .filter(item => !query || item.label.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
       popup.replaceChildren();
-      const title = document.createElement('div'); title.className='gtu-choice-title'; title.textContent=label; popup.append(title);
+      if (showTitle) {
+        const title = document.createElement('div');
+        title.className = 'gtu-choice-title';
+        title.textContent = label;
+        popup.append(title);
+      }
       filtered.forEach((item, i) => {
         const option = document.createElement('div'); option.role = 'option'; option.id = `${id}-${i}`;
         option.textContent = item.label; option.className = 'gtu-choice-option';
@@ -128,7 +133,8 @@ window.GtuChoiceField = (() => {
     const value=select.options[select.selectedIndex]?.textContent || '';
     if(!wrapper) {
       label=label || select.getAttribute('aria-label') || select.labels?.[0]?.textContent.trim() || 'Выберите вариант';
-      wrapper=create({root,choices:options,value,label});wrapper.classList.add('gtu-select-choice');
+      wrapper=create({root,choices:options,value,label,showTitle:!select.hasAttribute('data-choice-title-hidden')});
+      wrapper.classList.add('gtu-select-choice');
       select.classList.forEach(name=>{if(name!=='gtu-field')wrapper.classList.add(name);});
       wrapper.input.id=`${select.id || `gtu-select-${++serial}`}-choice`;
       [...(select.labels || [])].forEach(item=>item.htmlFor=wrapper.input.id);

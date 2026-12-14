@@ -1372,18 +1372,19 @@ def calculate_rh_windows(df, *, selection=None):
         choice = selected.iloc[0]
         if choice.preferred:
             print(f"  РХ: при Δk ≤ {choice.k_tolerance_percent:g}% "
-                  f"из {int(choice.candidate_count)} допустимых пар выбрана №{int(choice['rank'])}: "
+                  f"из {int(choice.candidate_count)} допустимых пар выбрана пара с исходным рангом №{int(choice['rank'])}: "
                   "END не ниже START на всём нарисованном участке мощности.")
         else:
             print("  РХ: подходящей пары нет даже при Δk ≤ 7%; "
                   "сохранён первый кандидат исходной ступени 5%"
                   + (" (ближайший, вне допусков)." if choice.candidate_count == 0 else "."))
 
-        for row in selected.itertuples(index=False):
+        for number, row in enumerate(selected.itertuples(index=False), 1):
             rank = int(row.rank)
             results.append({
                 "period": period_number,
                 "rank": rank,
+                "variant_number": number,
                 "status": row.status,
                 "candidate_count": int(row.candidate_count),
                 "preferred": bool(row.preferred),
@@ -1675,7 +1676,7 @@ def plot_selected_windows(df, results, show=True):
         ax.set_ylabel("Приведённый расход газа, нм³/ч", fontsize=16)
 
         ax.set_title(
-            f"Период {period} — расходная характеристика, вариант №{rank}",
+            f"Период {period} — расходная характеристика, вариант №{result.get('variant_number', rank)}",
             fontsize=10
         )
 

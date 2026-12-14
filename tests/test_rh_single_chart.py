@@ -234,31 +234,32 @@ class RHSingleChartTest(unittest.TestCase):
         values = self.values()
         values["fuel"] += np.tile([-120., -20., 20., 120.], 24)
         original = values.copy(deep=True)
-        first = self.candidate(1, 201.)
-        chosen = self.candidate(2, 201.)
+        first = {**self.candidate(3, 201.), "variant_number": 1}
+        chosen = {**self.candidate(6, 201.), "variant_number": 2}
         rows = [first, chosen]
         source = PressureChartData(values, pd.DataFrame(), None, rh_values=values, rh_results=rows)
         snapshot = CalculationSnapshot(None, [], source, {}, (), "")
-        updated = (snapshot.with_rh_display(1, 2)
-                   .with_rh_display(1, 2, prefix="start", bounds=(-20, 20))
-                   .with_rh_display(1, 2, prefix="end", bounds=(0, 0)))
+        updated = (snapshot.with_rh_display(1, 6)
+                   .with_rh_display(1, 6, prefix="start", bounds=(-20, 20))
+                   .with_rh_display(1, 6, prefix="end", bounds=(0, 0)))
         display = updated.pressure_chart.rh_display
         self.assertIs(updated.pressure_chart.rh_results, rows)
         self.assertIs(updated.sections, snapshot.sections)
         self.assertIs(updated.report_data, snapshot.report_data)
         self.assertEqual(snapshot.pressure_chart.rh_display.ranks, {})
-        saved_choice = updated.with_rh_display(1, 1).with_rh_display(1, 2)
+        saved_choice = updated.with_rh_display(1, 3).with_rh_display(1, 6)
         self.assertEqual(saved_choice.pressure_chart.rh_display, display)
-        reset = updated.with_rh_display(1, 2, prefix="start").pressure_chart.rh_display
-        self.assertEqual(reset.bands, {(1, 2, "end"): (0., 0.)})
+        reset = updated.with_rh_display(1, 6, prefix="start").pressure_chart.rh_display
+        self.assertEqual(reset.bands, {(1, 6, "end"): (0., 0.)})
         for bounds in ((20, 40), (None, 20), (0, float("inf"))):
             with self.assertRaises(ValueError):
-                snapshot.with_rh_display(1, 2, prefix="start", bounds=bounds)
+                snapshot.with_rh_display(1, 6, prefix="start", bounds=bounds)
 
         variants = rh_preview(values, rows, display)
         preview = variants[0]["variants"][1]
-        self.assertEqual(variants[0]["selected_rank"], 2)
-        self.assertEqual([v["rank"] for v in variants[0]["variants"]], [1, 2])
+        self.assertEqual(variants[0]["selected_rank"], 6)
+        self.assertEqual([(v["number"], v["rank"]) for v in variants[0]["variants"]], [(1, 3), (2, 6)])
+        self.assertTrue(preview["label"].startswith("Вариант №2 · "))
         self.assertEqual(len(preview["series"]["start"]["points"]), 48)
         plot = prepare_rh_plots(values, rows, ranks=display.ranks)[0]
         self.assertIs(plot.result, chosen)
@@ -274,6 +275,8 @@ class RHSingleChartTest(unittest.TestCase):
         chart = saved["Графики"]._charts[0]
         data = saved["Данные РХ"]
         self.assertIn("вариант 2", data["A1"].value)
+        self.assertIn("Период 1: расходная характеристика, вариант 2",
+                      [cell.value for cell in saved["Графики"]["A"]])
         self.assertEqual([data[f"E{row}"].value for row in range(3, 99)], list(values.excel_row))
         self.assertEqual([chart.series[i].yVal.numRef.numCache.ptCount for i in range(4)], [24, 0, 100, 100])
         self.assertEqual(chart.series[0].yVal.numRef.f, "'Данные РХ'!$K$3:$K$26")

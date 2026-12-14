@@ -49,6 +49,10 @@ class RHPlot:
     x_axis: tuple[float, float, float]
     y_axis: tuple[float, float, float]
 
+    @property
+    def number(self):
+        return int(self.result.get("variant_number", self.result["rank"]))
+
     def visible(self, prefix, display):
         part = getattr(self, prefix)
         bounds = display.bands.get((self.result["period"], self.result["rank"], prefix))
@@ -142,7 +146,8 @@ def rh_preview(values, results, display):
             }
         start, end = (result[f"{prefix}_window_begin"] for prefix in RH_PREFIXES)
         groups.setdefault(period, []).append({
-            "rank": rank, "label": f"Вариант №{rank} · {start:%d.%m.%Y %H:%M} → {end:%d.%m.%Y %H:%M}",
+            "rank": rank, "number": plot.number,
+            "label": f"Вариант №{plot.number} · {start:%d.%m.%Y %H:%M} → {end:%d.%m.%Y %H:%M}",
             "x_axis": plot.x_axis, "y_axis": plot.y_axis, "segment": plot.segment,
             "series": series, "arrows": arrows,
         })

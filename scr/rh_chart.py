@@ -92,7 +92,7 @@ def _write_data_blocks(book, plots, display):
         sheet.row_dimensions[offset + 1].height = 24
         sheet.row_dimensions[offset + 2].height = 36
         sampling = " · пары в 00 минут" if result.get("hourly") else ""
-        sheet.append([cell(f"Период {number}: РХ, вариант {result['rank']}{sampling}", header=True)])
+        sheet.append([cell(f"Период {number}: РХ, вариант {plot.number}{sampling}", header=True)])
         headers = ["Состояние", "Дата", "Nприв, МВт", "Bприв, нм³/ч", "Строка исходного Excel",
                    None, "N линии", "Bчист", "Bзагр"]
         if filtered:
@@ -135,7 +135,7 @@ def add_rh_charts(sheet, plots, start_row, *, two_columns=True, display=None):
 
         column = 1 + (index % 2) * 16 if two_columns else 1
         top = start_row + (index // 2 if two_columns else index) * 38
-        cells.setdefault(top, {})[column] = (f"Период {number}: расходная характеристика, вариант {result['rank']}", "period")
+        cells.setdefault(top, {})[column] = (f"Период {number}: расходная характеристика, вариант {plot.number}", "period")
         sheet.merged_cells.add(f"{get_column_letter(column)}{top}:{get_column_letter(column + 13)}{top}")
         sheet.row_dimensions[top].height = 24
         chart = ScatterChart()

@@ -854,9 +854,13 @@ class DesktopController(QObject):
         self._rh_revision += 1
         if chart is None:
             return
+        periods = rh_preview(chart.rh_values, chart.rh_results, chart.rh_display)
         self.set_view("rh", {"type": "rh", "revision": self._rh_revision,
-                             "periods": rh_preview(chart.rh_values, chart.rh_results, chart.rh_display),
-                             "display": chart.rh_display.payload()})
+                             "periods": periods, "display": chart.rh_display.payload()})
+        for period in periods:
+            mapping = ", ".join(f"№{item['number']} (исходный ранг №{item['rank']})"
+                                for item in period["variants"])
+            self._append_log(f"РХ · период {period['period']} · варианты {mapping}.\n")
 
     def _set_rh_display(self, payload):
         view = self.views.get("rh")

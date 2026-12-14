@@ -49,12 +49,16 @@ window.GtuRH = (() => {
     let busy = options.busy, current, plot, draft = null, drag = null;
     const pickers = html('div', 'gtu-rh-pickers');
     const period = html('select', 'gtu-field');
+    period.id = 'gtu-rh-period';
+    const periodField = html('div', 'gtu-rh-picker');
+    const periodLabel = html('label', 'gtu-caption', 'Период');
+    periodLabel.htmlFor = period.id;
+    periodField.append(periodLabel, period);
     const variant = html('select', 'gtu-field');
-    for (const [label, select] of [['Период', period], ['Вариант РХ для Excel', variant]]) {
-      const field = html('label', 'gtu-rh-picker');
-      field.append(html('span', 'gtu-caption', label), select);
-      pickers.append(field);
-    }
+    variant.id = 'gtu-rh-variant';
+    variant.setAttribute('aria-label', 'Вариант РХ');
+    variant.setAttribute('data-choice-title-hidden', '');
+    pickers.append(periodField, variant);
     for (const item of data.periods) period.append(new Option(`Период ${item.period}`, item.period));
     period.value = String(selection.period);
 
@@ -185,6 +189,8 @@ window.GtuRH = (() => {
       variant.value = String(data.display.ranks[current.period] ?? current.selected_rank);
       if (!variant.value) variant.selectedIndex = 0;
       loadVariant();
+      GtuChoiceField.enhanceSelect(period);
+      GtuChoiceField.enhanceSelect(variant);
     }
 
     function startDrag(event, index) {
@@ -268,7 +274,7 @@ window.GtuRH = (() => {
     const y = value => bottom - (value - yLow) * ySpan / yRange;
     const valueOnLine = (prefix, power) => item.series[prefix].slope * power + item.series[prefix].intercept;
     const node = svg('svg', {class:'gtu-rh-chart', viewBox:`0 0 ${width} ${height}`,
-      role:'img', 'aria-label':`Расходная характеристика, вариант №${item.rank}`});
+      role:'img', 'aria-label':`Расходная характеристика, вариант №${item.number}`});
     const defs = svg('defs');
     const clip = svg('clipPath', {id:'gtu-rh-plot-clip'});
     clip.append(svg('rect', {x:left, y:top, width:xSpan, height:ySpan}));

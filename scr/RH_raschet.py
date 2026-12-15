@@ -106,7 +106,7 @@ B_TOLERANCE = 0.05
 
 # Сколько ближайших/первых вариантов оставлять для диагностики поиска.
 # Пара для графика выбирается из полного списка допустимых, до этого лимита.
-TOP_N_EXPORT = 3
+TOP_N_EXPORT = 5
 
 
 # ============================================================
@@ -359,10 +359,10 @@ def rank_rh_pairs(pairs_df, k_tolerance=K_TOLERANCE):
             kind="mergesort"
         ).reset_index(drop=True)
 
-        top3 = pairs_b.head(TOP_N_EXPORT).copy()
-        top3["status"] = (f"Прошла фильтры Δk ≤ {k_tolerance*100:g}% "
-                          f"и Δb ≤ {B_TOLERANCE*100:g}%")
-        return top3, pairs_b
+        top = pairs_b.head(TOP_N_EXPORT).copy()
+        top["status"] = (f"Прошла фильтры Δk ≤ {k_tolerance*100:g}% "
+                         f"и Δb ≤ {B_TOLERANCE*100:g}%")
+        return top, pairs_b
 
     nearest = pairs_df.sort_values(
         ["delta_k_pct", "delta_b_pct"],

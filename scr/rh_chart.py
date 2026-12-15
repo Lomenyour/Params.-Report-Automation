@@ -29,12 +29,12 @@ def _arrow(start, end, color):
     return series
 
 
-def prepare_rh_plots(values, results, *, ranks=None):
+def prepare_rh_plots(values, results, *, ranks=None, display=None):
     if values is None or values.empty or not results:
         return []
     plots = []
     for result in select_rh_variants(results, values, ranks=ranks):
-        plot = prepare_rh_plot(values, result)
+        plot = prepare_rh_plot(values, result, display)
         if plot is not None:
             plots.append(plot)
     return plots
@@ -84,7 +84,8 @@ def _write_data_blocks(book, plots, display):
         result = plot.result
         number = int(result["period"])
         first = offset + 3
-        filtered = any((number, result["rank"], prefix) in display.bands for prefix in RH_PREFIXES)
+        refitted = not plot.start["in_fit"].all() or not plot.end["in_fit"].all()
+        filtered = refitted or any((number, result["rank"], prefix) in display.bands for prefix in RH_PREFIXES)
         start, end = (plot.visible(prefix, display) for prefix in RH_PREFIXES)
         visible = pd.concat([start, end], ignore_index=True)
         last_column = "K" if filtered else "I"
@@ -92,11 +93,15 @@ def _write_data_blocks(book, plots, display):
         sheet.row_dimensions[offset + 1].height = 24
         sheet.row_dimensions[offset + 2].height = 36
         sampling = " · пары в 00 минут" if result.get("hourly") else ""
-        sheet.append([cell(f"Период {number}: РХ, вариант {plot.number}{sampling}", header=True)])
+        fit_label = " · пересчитано по точкам" if refitted else ""
+        sheet.append([cell(f"Период {number}: РХ, вариант {plot.number}{sampling}{fit_label}", header=True)])
         headers = ["Состояние", "Дата", "Nприв, МВт", "Bприв, нм³/ч", "Строка исходного Excel",
                    None, "N линии", "Bчист", "Bзагр"]
         if filtered:
             headers += ["Nприв на графике, МВт", "Bприв на графике, нм³/ч"]
+        if refitted:
+            sheet.column_dimensions["F"].width = 18
+            headers[5] = "В регрессии"
         sheet.append([cell(value, header=True) for value in headers])
         combined = pd.concat([plot.start, plot.end], ignore_index=True)
         x = np.linspace(*plot.segment, 100)
@@ -110,6 +115,8 @@ def _write_data_blocks(book, plots, display):
                 row[:5] = ["Условно-чистое" if i < len(plot.start) else "Условно-загрязнённое",
                     pd.Timestamp(point["date"]), float(point.power), float(point.fuel),
                     int(point.excel_row) if "excel_row" in point and pd.notna(point.excel_row) else None]
+                if refitted:
+                    row[5] = "Да" if point.in_fit else "Нет"
             if i < len(x):
                 row[6:9] = [float(x[i]), float(clean[i]), float(dirty[i])]
             if filtered and i < len(visible):

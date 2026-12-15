@@ -30,14 +30,15 @@ from vna_units import VNA_PERCENT_MAX, vna_chart_bounds, vna_interval_mask, vna_
 
 
 DATA_SHEET_NAME = "Данные деградации ГТУ"
+BPRIV_LABEL = "bприв, нм³/МВт·ч"
 DATA_COLUMNS = (
     ("date", "Дата"), ("power", "Nприв, МВт"),
-    ("fuel_specific", "bприв, нм³/МВт·ч"), ("eta_gtu", "ηГТУ, %"),
+    ("fuel_specific", BPRIV_LABEL), ("eta_gtu", "ηГТУ, %"),
     ("vna", "ВНА, %"), ("excel_row", "Строка исходного Excel"),
 )
 METRICS = (
     ("power", "Nприв, МВт", "C00000"),
-    ("fuel_specific", "bприв", "ED7D31"),
+    ("fuel_specific", BPRIV_LABEL, "ED7D31"),
     ("eta_gtu", "ηГТУ, %", "7030A0"),
     ("vna", "ВНА, %", "00A6D6"),
 )
@@ -357,11 +358,11 @@ def _delta_label(symbol, value, unit, *, direction):
     return f"{symbol} = {arrow}{number} {unit}"
 
 
-def _add_period_labels(chart, secondary, plot):
+def _add_period_labels(chart, secondary, plot, right_metric):
     placed = []
     span = chart.x_axis.scaling.max - chart.x_axis.scaling.min
     low, high = chart.y_axis.scaling.min, chart.y_axis.scaling.max
-    vna_low, vna_high = secondary.y_axis.scaling.min, secondary.y_axis.scaling.max
+    right_low, right_high = secondary.y_axis.scaling.min, secondary.y_axis.scaling.max
     for period in plot.periods:
         first = period["points_start"]
         moment = first + (period["points_end"] - first) / 2
@@ -377,7 +378,7 @@ def _add_period_labels(chart, secondary, plot):
             value = period["levels"][key]
             if value is None:
                 continue
-            y = ((value - vna_low) / (vna_high - vna_low) if key == "vna"
+            y = ((value - right_low) / (right_high - right_low) if key == right_metric
                  else (value - low) / (high - low))
             offset = {"fuel_specific": .085, "vna": .07, "power": .07, "eta_gtu": .057}[key]
             base = y + offset if y + offset <= .94 else y - offset
@@ -397,16 +398,25 @@ def _add_period_labels(chart, secondary, plot):
                                             dates=True, size=FONT_SIZE, bold=True))
 
 
-def _main_scale(axis, points):
-    values = points[[key for key, _, _ in METRICS[:3]]].to_numpy(dtype=float)
+def degradation_axis_titles(right_metric, unit):
+    labels = {**dict((key, name) for key, name, _ in METRICS), "vna": f"ВНА, {unit}"}
+    left = "; ".join(name for key, name in labels.items() if key != right_metric)
+    right = f"Положение ВНА, {unit}" if right_metric == "vna" else "КПД ГТУ, %"
+    return left, right
+
+
+def _main_scale(axis, points, right_metric="vna"):
+    values = points[[key for key, _, _ in METRICS if key != right_metric]].to_numpy(dtype=float)
     values = values[np.isfinite(values)]
-    low = min(0., float(values.min())) if values.size else 0.
+    observed_low = float(values.min()) if values.size else 0.
+    floor = 50 if right_metric == "eta_gtu" and observed_low >= 50 else 0
+    low = min(floor, observed_low)
     high = max(350., float(values.max())) if values.size else 350.
-    if low == 0 and high == 350:
-        axis.scaling.min, axis.scaling.max, axis.majorUnit = 0, 350, 50
+    if low == floor and high == 350:
+        axis.scaling.min, axis.scaling.max, axis.majorUnit = floor, 350, 50
     else:
         padding = (high - low) * .05
-        low = low - padding if low < 0 else 0
+        low = low - padding if low < 0 else floor
         high = high + padding if high > 350 else 350
         raw_step = (high - low) / 7
         magnitude = 10 ** math.floor(math.log10(raw_step))
@@ -418,8 +428,23 @@ def _main_scale(axis, points):
     axis.minorUnit = axis.majorUnit / 5
 
 
+def _secondary_scale(points, right_metric, unit):
+    if right_metric == "vna":
+        low, high = vna_chart_bounds(points["vna"].to_numpy(dtype=float), unit)
+        step = (5 if low >= 50 else 10) if unit == "%" else max(5, 5 * math.ceil((high - low) / 50))
+        return float(low), float(high), step
+    eta = points["eta_gtu"].to_numpy(dtype=float)
+    eta = eta[np.isfinite(eta)]
+    if not eta.size or eta.max() <= 60:
+        return 0, 60, 10
+    high = float(eta.max()) * 1.05
+    magnitude = 10 ** math.floor(math.log10(high / 6))
+    step = next(n * magnitude for n in (1, 2, 5, 10) if n * magnitude >= high / 6)
+    return 0, math.ceil(high / step) * step, step
+
+
 def add_degradation_chart(sheet, plot: DegradationPlot,
-                          start_row: int, start_col: int = 1):
+                          start_row: int, start_col: int = 1, *, right_metric="vna"):
     """Добавляет нативную XY-диаграмму и возвращает видимые ячейки таблицы."""
     main = ScatterChart()
     main.title = None
@@ -440,10 +465,11 @@ def add_degradation_chart(sheet, plot: DegradationPlot,
     main.x_axis.numFmt = "dd.mm.yyyy"
     main.x_axis.axPos = "b"
     main.x_axis.txPr = _text()
-    _axis_title(main.y_axis, "Nприв, МВт; bприв; ηГТУ, %")
+    left_title, right_title = degradation_axis_titles(right_metric, plot.vna_unit)
+    _axis_title(main.y_axis, left_title)
     main.y_axis.axPos = "l"
     main.y_axis.txPr = _text()
-    _main_scale(main.y_axis, plot.points)
+    _main_scale(main.y_axis, plot.points, right_metric)
     main.y_axis.numFmt = "0"
     main.y_axis.tickLblPos = "nextTo"
     main.y_axis.majorGridlines = _grid("A6A6A6", 9525)
@@ -480,7 +506,11 @@ def add_degradation_chart(sheet, plot: DegradationPlot,
 
     data_sheet, blocks = _write_data_blocks(sheet.parent, plot)
     visible_legend = set()
-    for key, title, color in METRICS[:3]:
+    for key, title, color in METRICS:
+        if key == right_metric:
+            continue
+        if key == "vna":
+            title = f"ВНА, {plot.vna_unit}"
         first_series = True
         for number, (points, first) in blocks.items():
             if not points[key].notna().any():
@@ -503,21 +533,27 @@ def add_degradation_chart(sheet, plot: DegradationPlot,
     secondary.y_axis.crossAx = 140
     secondary.y_axis.axPos = "r"
     secondary.y_axis.delete = False
-    _axis_title(secondary.y_axis, f"Положение ВНА, {plot.vna_unit}")
+    _axis_title(secondary.y_axis, right_title)
     secondary.y_axis.txPr = _text()
     secondary.y_axis.crosses = "max"
     secondary.y_axis.tickLblPos = "nextTo"
     secondary.y_axis.numFmt = "0"
     secondary.y_axis.majorGridlines = None
     secondary.y_axis.minorGridlines = None
-    low, high = vna_chart_bounds(plot.points["vna"].to_numpy(dtype=float), plot.vna_unit)
-    secondary.y_axis.scaling.min, secondary.y_axis.scaling.max = low, high
-    secondary.y_axis.majorUnit = (5 if low >= 50 else 10) if plot.vna_unit == "%" else max(5, 5 * math.ceil((high - low) / 50))
+    (secondary.y_axis.scaling.min, secondary.y_axis.scaling.max,
+     secondary.y_axis.majorUnit) = _secondary_scale(plot.points, right_metric, plot.vna_unit)
     secondary.visible_cells_only = False
+    _, _, color = next(metric for metric in METRICS if metric[0] == right_metric)
+    title = f"ВНА, {plot.vna_unit}" if right_metric == "vna" else "ηГТУ, %"
     for number, (points, first) in blocks.items():
-        secondary.series.append(_series(data_sheet, points, first, "vna", f"ВНА, {plot.vna_unit}", "00A6D6", number))
-    _add_period_labels(main, secondary, plot)
-    visible_legend.add(len(main.series))  # Первый ряд ВНА на правой оси.
+        if points[right_metric].notna().any():
+            secondary.series.append(_series(data_sheet, points, first, right_metric, title, color, number))
+    _add_period_labels(main, secondary, plot, right_metric)
+    if secondary.series:
+        visible_legend.add(len(main.series))
+    else:
+        number, (points, first) = next(iter(blocks.items()))
+        secondary.series.append(_series(data_sheet, points, first, right_metric, title, color, number))
     main += secondary
     series_count = sum(len(part.series) for part in main._charts)
     trend_count = sum(series.trendline is not None for part in main._charts for series in part.series)

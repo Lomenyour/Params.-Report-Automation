@@ -13,7 +13,7 @@ from openpyxl.utils.datetime import from_excel
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scr"))
-from degradation_chart import DATA_SHEET_NAME, prepare_degradation_plot, _delta_label  # noqa: E402
+from degradation_chart import BPRIV_LABEL, DATA_SHEET_NAME, prepare_degradation_plot, _delta_label  # noqa: E402
 from pressure_chart import PressureChartData, write_pressure_sheet  # noqa: E402
 from RH_raschet import build_weighted_delta_summary  # noqa: E402
 
@@ -239,11 +239,44 @@ class DegradationSummaryChartTest(unittest.TestCase):
         chart = saved["Графики"]._charts[0]
         series = [s for group in chart._charts for s in group.series if s.xVal.numRef is not None]
         self.assertEqual(sum(s.trendline is not None for s in series), 3)
-        fuel = [s for s in series if s.tx.v == 'bприв']
+        fuel = [s for s in series if s.tx.v == BPRIV_LABEL]
         self.assertEqual(len(fuel), 1)
         self.assertIsNone(fuel[0].trendline)
         self.assertEqual([p.idx for p in fuel[0].yVal.numRef.numCache.pt], [1])
         self.assertIsNone(saved[DATA_SHEET_NAME]['C6'].value)
+
+    def test_right_axis_follows_display_and_keeps_the_same_data(self):
+        values = pd.DataFrame({"period":[1,1,2,2], "date":pd.to_datetime(
+            ["2026-01-01","2026-01-02","2026-02-01","2026-02-02"]),
+            "vna":[-5.8,-5.3,-5.9,-5.1], "power":[105.,106.,102.,103.],
+            "fuel_specific":[300.,302.,311.,310.], "eta_gtu":[32.,33.,31.,30.]})
+        values.attrs["vna_unit"] = "°"
+        periods = values.groupby("period").date.agg(date_start="min",date_end="max").reset_index()
+        series = {}
+        for right in ("vna","eta_gtu"):
+            with self.subTest(right=right):
+                source = PressureChartData(values,periods,None,degradation_values=values,
+                                           degradation_secondary=right)
+                book = Workbook(write_only=True)
+                write_pressure_sheet(book,["Дата"],0,len(values)+1,source)
+                output = io.BytesIO()
+                book.save(output)
+                output.seek(0)
+                saved = load_workbook(output)
+                chart = saved["Графики"]._charts[0]
+                main,secondary = chart._charts
+                series[right] = {s.tx.v: [point.v for point in s.yVal.numRef.numCache.pt]
+                                 for group in (main,secondary) for s in group.series if s.xVal.numRef}
+                self.assertEqual({s.tx.v for s in secondary.series},
+                                 {"ВНА, °"} if right=="vna" else {"ηГТУ, %"})
+                self.assertEqual(secondary.y_axis.axPos,"r")
+                self.assertIn(BPRIV_LABEL, {s.tx.v for s in main.series if s.xVal.numRef})
+                if right=="eta_gtu":
+                    self.assertEqual((secondary.y_axis.scaling.min,secondary.y_axis.scaling.max),(0,60))
+                    self.assertIn("ВНА, °", {s.tx.v for s in main.series if s.xVal.numRef})
+                    self.assertLessEqual(main.y_axis.scaling.min,-5.9)
+                saved.close()
+        self.assertEqual(series["vna"],series["eta_gtu"])
 
     def test_degradation_labels_show_only_adverse_changes(self):
         for symbol, direction in [('ΔNприв', -1), ('Δbприв', 1), ('ΔηГТУ', -1)]:

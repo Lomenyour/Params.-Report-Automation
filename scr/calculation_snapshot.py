@@ -92,12 +92,18 @@ class CalculationSnapshot:
             self.vna_regression_choices, getattr(self.pressure_chart, "degradation_filters", ()),
             analysis=selection)
 
-    def with_rh_display(self, period, rank, *, prefix=None, bounds=None) -> CalculationSnapshot:
+    def with_rh_display(self, period, rank, *, prefix=None, bounds=None, fit=None) -> CalculationSnapshot:
+        from rh_display import refit_rh_line
+
         chart = self.pressure_chart
-        if (type(period) is not int or type(rank) is not int or chart is None or
-                not any(row["period"] == period and row["rank"] == rank for row in chart.rh_results or ())):
+        if type(period) is not int or type(rank) is not int or chart is None:
             raise ValueError("Выберите рассчитанный вариант РХ.")
-        display = chart.rh_display.updated(period, rank, prefix, bounds)
+        result = next((row for row in chart.rh_results or ()
+                       if row["period"] == period and row["rank"] == rank), None)
+        if result is None:
+            raise ValueError("Выберите рассчитанный вариант РХ.")
+        display = (chart.rh_display.updated(period, rank, prefix, bounds) if fit is None
+                   else refit_rh_line(chart.rh_values, result, chart.rh_display, prefix, fit))
         if display == chart.rh_display:
             return self
         return replace(self, pressure_chart=replace(chart, rh_display=display))
@@ -271,10 +277,6 @@ class CalculationSnapshot:
 
     def with_compressor_algorithm(self, period: int, algorithm: int, tables=None) -> CalculationSnapshot:
         """Select one period's TOP-10 method, using the cached candidates of each method."""
-        from compressor_degradation_chart import compressor_tables_by_period, selected_compressor_pairs
-        from reporting import _vna_top_context
-        from result_export import compressor_result_table
-
         if isinstance(algorithm, bool) or not isinstance(algorithm, Integral) or algorithm not in (1, 2):
             raise ValueError('Номер алгоритма должен быть 1 или 2.')
         chart = self.pressure_chart
@@ -297,10 +299,55 @@ class CalculationSnapshot:
         affected = {period}
         if tables is not None:
             affected.update(number for number in chart.periods["period"] if algorithms.get(number, 1) == algorithm)
+        return self._with_compressor_candidates(chart, available, algorithms, affected)
+
+    def with_compressor_vna(self, choices) -> CalculationSnapshot:
+        from compressor_degradation_chart import compressor_tables_by_period
+        from vna_density import calculate_density_top10
+        from vna_regression import resolve_vna_regression_windows
+        from VNA_full import calculate_distance_top10
+
+        chart = self.pressure_chart
+        if chart is None or chart.degradation_values is None or chart.periods is None:
+            raise ValueError("Сначала выполните расчёт ТОП-10 ВНА.")
+        reference = chart.rh_values if chart.rh_values is not None else chart.degradation_values
+        windows = resolve_vna_regression_windows(reference, chart.periods, choices)
+        choices = {number: choice for number, choice in choices.items() if choice.mode != "auto"}
+        old = chart.compressor_vna_choices
+        affected = {number for number in old.keys() | choices.keys() if old.get(number) != choices.get(number)}
+        if not affected:
+            return self
+        source = chart.degradation_values
+        keep = source["period"].notna()
+        for number, window in windows.items():
+            rows = source["period"].eq(number)
+            keep.loc[rows] = False if window is None else window.select(source.loc[rows, "vna"])
+        values = source.loc[keep].copy() if windows else source
+        cached = chart.compressor_candidates
+        available = {}
+        changed_periods = chart.periods.loc[chart.periods["period"].isin(affected)]
+        for method, calculate in ((1, calculate_distance_top10), (2, calculate_density_top10)):
+            refreshed = calculate(values, changed_periods if method in cached else chart.periods)
+            tables = compressor_tables_by_period(cached.get(method))
+            tables.update(compressor_tables_by_period(refreshed))
+            available[method] = [tables[number] for number in chart.periods["period"] if number in tables]
+        updated = replace(chart, compressor_vna_choices=choices, compressor_vna_windows=windows,
+                          compressor_values=values if windows else None)
+        return self._with_compressor_candidates(updated, available, chart.compressor_algorithms,
+                                                affected, reset_ranks=True)
+
+    def _with_compressor_candidates(self, chart, available, algorithms, affected, *, reset_ranks=False):
+        from compressor_degradation_chart import compressor_tables_by_period, selected_compressor_pairs
+        from reporting import _vna_top_context
+        from result_export import compressor_result_table
+
         remembered = {number: dict(ranks)
                       for number, ranks in (chart.compressor_pair_ranks_by_algorithm or {}).items()}
         for number, rank in (chart.compressor_pair_ranks or {}).items():
             remembered.setdefault(chart.compressor_algorithms.get(number, 1), {})[number] = rank
+        if reset_ranks:
+            remembered = {method: {number: rank for number, rank in ranks.items() if number not in affected}
+                          for method, ranks in remembered.items()}
         candidates = {method: compressor_tables_by_period(results) for method, results in available.items()}
         active_by_period = {}
         choices = {}
@@ -320,7 +367,7 @@ class CalculationSnapshot:
             number = item.get('number')
             if number in affected:
                 row = selected.get(number)
-                item["compressor_algorithm"] = algorithm
+                item["compressor_algorithm"] = algorithms.get(number, 1)
                 item["vna_top1"] = _vna_top_context([row] if row is not None else None, context.get("vna_unit", "%"))
         slots = self.vna_section_slots
         if not slots:
@@ -331,7 +378,7 @@ class CalculationSnapshot:
         sections = list(self.sections)
         for index, title, number in slots:
             if number in affected:
-                heading = title + (' · Алгоритм 2' if algorithm == 2 else '')
+                heading = title + (' · Алгоритм 2' if algorithms.get(number, 1) == 2 else '')
                 sections[index] = (heading, compressor_result_table(number, active_by_period.get(number)))
         return replace(self, sections=sections, report_data=context, vna_section_slots=slots,
             pressure_chart=replace(chart, vna_top10=active, compressor_algorithms=algorithms,

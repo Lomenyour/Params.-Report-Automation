@@ -207,22 +207,37 @@ class PeriodEventsDialog(Dialog):
 
 
 class VNARegressionDialog(Dialog):
-    def __init__(self, controller):
-        snapshot = controller.last_result
-        self.unit = vna_unit(snapshot.pressure_chart.rh_values)
-        summaries = snapshot.vna_regression_summary.set_index("Период").to_dict("index")
-        self.numbers = set(summaries)
+    def __init__(self, controller, *, compressor=False):
+        self.snapshot = snapshot = controller.last_result
+        chart = snapshot.pressure_chart
+        self.compressor = compressor
+        self.title = "ВНА для ТОП-10" if compressor else "ВНА для регрессий"
+        self.unit = vna_unit(chart.rh_values if chart.rh_values is not None else chart.degradation_values)
+        choices = chart.compressor_vna_choices if compressor else snapshot.vna_regression_choices
+        if compressor:
+            counts = chart.compressor_source["period"].value_counts()
+        else:
+            summaries = snapshot.vna_regression_summary.set_index("Период").to_dict("index")
+        self.numbers = set()
         periods = []
-        for row in snapshot.pressure_chart.periods.itertuples(index=False):
+        for row in chart.periods.itertuples(index=False):
             number = int(row.period)
+            self.numbers.add(number)
+            if compressor:
+                window = chart.compressor_vna_windows.get(number)
+                rule = (window.label if window is not None else "Нет пригодных значений ВНА"
+                        if number in choices else "Автоматический подбор ТОП-10")
+                summary = {"compressor_rule": rule, "rows": int(counts.get(number, 0))}
+            else:
+                summary = summaries[number]
             periods.append({
                 "number": number,
                 "dates": f"{row.date_start:%d.%m.%Y} – {row.date_end:%d.%m.%Y}",
-                "choice": asdict(snapshot.vna_regression_choices.get(number, VNARegressionChoice())),
-                "summary": summaries[number],
+                "choice": asdict(choices.get(number, VNARegressionChoice(unit=self.unit))),
+                "summary": summary,
             })
-        super().__init__(controller, {"kind": "vnaRegressions", "title": "ВНА для регрессий",
-                                      "periods": periods, "vna_unit": self.unit})
+        super().__init__(controller, {"kind": "vnaRegressions", "title": self.title,
+                                     "periods": periods, "vna_unit": self.unit, "compressor": compressor})
 
     def accept(self, payload):
         choices = {}
@@ -238,10 +253,14 @@ class VNARegressionDialog(Dialog):
             if set(choices) != self.numbers:
                 raise ValueError("Выберите режим ВНА для каждого периода.")
         except (ValueError, TypeError, KeyError) as error:
-            self.controller.messages.showerror("ВНА для регрессий", str(error))
+            self.controller.messages.showerror(self.title, str(error))
             return
         self.destroy()
-        self.controller._start_vna_regressions(choices)
+        if self.snapshot is self.controller.last_result:
+            if self.compressor:
+                self.controller._start_compressor_vna(choices)
+            else:
+                self.controller._start_vna_regressions(choices)
 
 
 class TariffsDialog(Dialog):
@@ -684,6 +703,14 @@ class DesktopController(QObject):
         self.dialog = VNARegressionDialog(self)
         self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
 
+    def open_compressor_vna(self):
+        chart = self.last_result.pressure_chart if self.last_result is not None else None
+        if (self.calculation_running or self.export_running or chart is None or
+                chart.compressor_source is None or chart.periods.empty):
+            return
+        self.dialog = VNARegressionDialog(self, compressor=True)
+        self.dialog_changed.emit(json.dumps(self.dialog.payload, ensure_ascii=False))
+
     def _can_edit_tariffs(self):
         snapshot = self.last_result
         station = self.stations_by_name.get(self.station_var.get())
@@ -714,6 +741,11 @@ class DesktopController(QObject):
             return
         self._start_snapshot_update(lambda: snapshot.with_vna_regressions(choices), "Пересчёт регрессий ВНА")
 
+    def _start_compressor_vna(self, choices):
+        snapshot = self.last_result
+        if {n: choice for n, choice in choices.items() if choice.mode != "auto"} != snapshot.pressure_chart.compressor_vna_choices:
+            self._start_snapshot_update(lambda: snapshot.with_compressor_vna(choices), "Подбор ТОП-10 по отбору ВНА")
+
     def _apply_degradation_filter(self, payload):
         snapshot = self.last_result
         if (snapshot is None or self.calculation_running or self.export_running or
@@ -723,6 +755,17 @@ class DesktopController(QObject):
         bounds = None if payload.get("reset") is True else (payload.get("lower"), payload.get("upper"))
         self._start_snapshot_update(
             lambda: snapshot.with_degradation_filter(period, metric, bounds), "Пересчёт после фильтрации")
+
+    def _set_degradation_axis(self, payload):
+        snapshot = self.last_result
+        if (snapshot is None or snapshot.pressure_chart is None or self.calculation_running or self.export_running or
+                payload.get("revision") != self.views.get("delta", {}).get("revision")):
+            return
+        chart = snapshot.pressure_chart
+        metric = payload.get("metric")
+        if metric in ("vna", "eta_gtu") and metric != chart.degradation_secondary:
+            self.last_result = replace(snapshot, pressure_chart=replace(chart, degradation_secondary=metric))
+            self._show_table("delta", chart.degradation_deltas)
 
     def _start_snapshot_update(self, operation, title):
         snapshot = self.last_result
@@ -765,6 +808,18 @@ class DesktopController(QObject):
             self._finish_tariff_update(updated)
             return
         self.last_result = updated
+        chart = updated.pressure_chart
+        previous = result["snapshot"].pressure_chart
+        if chart.compressor_vna_choices != previous.compressor_vna_choices:
+            old, new = previous.compressor_vna_choices, chart.compressor_vna_choices
+            affected = {number for number in old.keys() | new.keys() if old.get(number) != new.get(number)}
+            self._compressor_preview_cache = {key: value for key, value in self._compressor_preview_cache.items()
+                                              if key[0] not in affected}
+            self._show_top10_tables(chart.vna_top10)
+            self._request_compressor_previews()
+            self._append_log("ТОП-10 ВНА · пересчитаны пары в периодах "
+                             + ", ".join(map(str, sorted(affected))) + ".\n")
+            return
         self._show_table("economics", dict(updated.sections)["Экономика"])
         if updated.local_economics_thresholds != result["snapshot"].local_economics_thresholds:
             self.status_label.configure(text="Экономика пересчитана")
@@ -850,14 +905,17 @@ class DesktopController(QObject):
             payload["probe"] = pressure_probe_payload(figure)
         self.set_view(key, payload)
 
-    def _show_rh(self, _figure=None):
+    def _show_rh(self, _figure=None, *, retain_selection=False):
         chart = self.last_result.pressure_chart
         self._rh_revision += 1
         if chart is None:
             return
         periods = rh_preview(chart.rh_values, chart.rh_results, chart.rh_display)
         self.set_view("rh", {"type": "rh", "revision": self._rh_revision,
-                             "periods": periods, "display": chart.rh_display.payload()})
+                             "periods": periods, "display": chart.rh_display.payload(),
+                             "retain_selection": retain_selection})
+        if retain_selection:
+            return
         for period in periods:
             mapping = ", ".join(f"№{item['number']} (исходный ранг №{item['rank']})"
                                 for item in period["variants"])
@@ -868,14 +926,24 @@ class DesktopController(QObject):
         if (view is None or self.last_result is None or self.calculation_running or self.export_running or
                 payload.get("revision") != view["revision"]):
             return
+        snapshot = self.last_result
+        fit = payload.get("fit")
         try:
-            self.last_result = self.last_result.with_rh_display(
+            updated = snapshot.with_rh_display(
                 payload.get("period"), payload.get("rank"),
-                prefix=payload.get("prefix"), bounds=payload.get("bounds"))
+                prefix=payload.get("prefix"), bounds=payload.get("bounds"), fit=fit)
         except (ValueError, OverflowError) as error:
             self.messages.showerror("Отображение РХ", str(error))
             return
-        view["display"] = self.last_result.pressure_chart.rh_display.payload()
+        self.last_result = updated
+        if fit is not None and updated is not snapshot:
+            prefix = payload["prefix"]
+            count = len(updated.pressure_chart.rh_display.exclusions.get((payload["period"], payload["rank"], prefix), ()))
+            name = "синяя линия" if prefix == "start" else "красная линия"
+            self._append_log(f"РХ · период {payload['period']} · {name} · исключено точек {count}.\n")
+            self._show_rh(retain_selection=True)
+        else:
+            view["display"] = updated.pressure_chart.rh_display.payload()
 
     def _table(self, table, key=""):
         if table is None or table.empty:
@@ -906,7 +974,7 @@ class DesktopController(QObject):
         chart = self.last_result.pressure_chart if self.last_result else None
         if chart is not None and chart.periods is not None:
             candidates = chart.compressor_candidates
-            counts_key = (id(chart.degradation_values), id(chart.periods),
+            counts_key = (id(chart.compressor_source), id(chart.periods),
                           tuple((method, tuple(id(table) for table in (results or ())))
                                 for method, results in candidates.items()))
             if counts_key != self._compressor_point_counts_key:
@@ -914,7 +982,7 @@ class DesktopController(QObject):
                     (period, method, rank): count
                     for method, results in candidates.items()
                     for (period, rank), count in compressor_pair_point_counts(
-                        chart.degradation_values, chart.periods, results).items()
+                        chart.compressor_source, chart.periods, results).items()
                 }
                 self._compressor_point_counts_key = counts_key
             choices = chart.compressor_pair_ranks or {}
@@ -927,6 +995,9 @@ class DesktopController(QObject):
                 card = {"period": period, "algorithm": method, "pending": period == pending,
                         "dates": f"{bounds.date_start:%d.%m.%Y} — {bounds.date_end:%d.%m.%Y}",
                         "selected_rank": None, "pairs": []}
+                if period in chart.compressor_vna_choices:
+                    window = chart.compressor_vna_windows.get(period)
+                    card["vna_filter"] = window.label if window is not None else "Нет пригодных значений ВНА"
                 if table is None or table.empty:
                     card["message"] = compressor_empty_reason(table)
                 else:
@@ -983,7 +1054,7 @@ class DesktopController(QObject):
             try:
                 from vna_density import calculate_density_top10
                 result['tables'] = calculate_density_top10(
-                    chart.degradation_values, chart.periods,
+                    chart.compressor_source, chart.periods,
                     lambda text: self._algorithm_events.progress.emit(job, text))
             except Exception as error:
                 result['error'] = str(error)
@@ -1043,7 +1114,7 @@ class DesktopController(QObject):
             try:
                 periods = chart.periods.loc[chart.periods["period"].isin([key[0] for key in missing])]
                 plots = {plot.period: plot for plot in prepare_compressor_plots(
-                    chart.degradation_values, periods, chart.vna_top10, chart.compressor_pair_ranks,
+                    chart.compressor_source, periods, chart.vna_top10, chart.compressor_pair_ranks,
                     algorithms=chart.compressor_algorithms)}
                 for key in missing:
                     if self.closed or snapshot is not self.last_result:
@@ -1186,8 +1257,14 @@ class DesktopController(QObject):
         if name == "vnaRegressions":
             self.open_vna_regressions()
             return
+        if name == "compressorVna":
+            self.open_compressor_vna()
+            return
         if name == "degradationFilter":
             self._apply_degradation_filter(payload)
+            return
+        if name == "degradationAxis":
+            self._set_degradation_axis(payload)
             return
         if name == "rhDisplay":
             self._set_rh_display(payload)

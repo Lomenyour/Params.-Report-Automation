@@ -522,6 +522,13 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
   align-items: center;
   gap: 8px 12px;
 }
+#desktop .gtu-degradation-axis {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px;
+  margin:0 5px 7px;
+}
+#desktop .gtu-degradation-axis .gtu-caption { margin-right:4px; }
+#desktop .gtu-degradation-axis .gtu-action { min-height:30px; padding:4px 9px; }
+#desktop .gtu-degradation-axis [aria-pressed="true"] { background:var(--gtu-soft-accent); border-color:var(--gtu-sub); }
 .gtu-degradation-toolbar {
   position: sticky;
   inset-block-start: 0;
@@ -545,7 +552,7 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 .gtu-degradation-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .gtu-degradation-legend i { width: 7px; height: 7px; border-radius: 50%; }
 
-#desktop .gtu-rh-pickers, #desktop .gtu-rh-lines, #desktop .gtu-rh-bounds {
+#desktop .gtu-rh-pickers, #desktop .gtu-rh-lines, #desktop .gtu-rh-bounds, #desktop .gtu-rh-refit-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
@@ -566,6 +573,8 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 .gtu-rh-chip { width: 9px; height: 9px; border-radius: 50%; }
 .gtu-rh-count { color: var(--gtu-sub); font-variant-numeric: tabular-nums; }
 #desktop .gtu-rh-bounds { margin-top: 8px; align-items: center; }
+#desktop .gtu-rh-refit-controls { margin-top: 6px; align-items: center; }
+#desktop .gtu-rh-fit-warning { margin:5px 0 0; color:var(--gtu-text); }
 #desktop .gtu-rh-bound { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 #desktop .gtu-rh-bound input { width: 72px; min-height: 31px; padding-block: 3px; }
 #desktop .gtu-rh-hint { margin: 5px 0 0; }

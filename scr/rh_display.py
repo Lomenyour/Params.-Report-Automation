@@ -15,6 +15,7 @@ RH_PREFIXES = ("start", "end")
 class RHDisplay:
     ranks: dict[int, int] = field(default_factory=dict)
     bands: dict[tuple[int, int, str], tuple[float, float]] = field(default_factory=dict)
+    exclusions: dict[tuple[int, int, str], frozenset[int]] = field(default_factory=dict)
 
     def updated(self, period, rank, prefix, bounds):
         if prefix is None:
@@ -56,7 +57,10 @@ class RHPlot:
     def visible(self, prefix, display):
         part = getattr(self, prefix)
         bounds = display.bands.get((self.result["period"], self.result["rank"], prefix))
-        return part if bounds is None else part.loc[part["residual"].between(*bounds)]
+        mask = part["in_fit"]
+        if bounds is not None:
+            mask = mask & part["residual"].between(*bounds)
+        return part.loc[mask]
 
 
 def rh_equation(name, slope, intercept):
@@ -95,25 +99,63 @@ def _axis_bounds(values):
     return math.floor((low - .1 * span) / step) * step, math.ceil((high + .1 * span) / step) * step, step
 
 
-def prepare_rh_plot(values, result):
+def prepare_rh_plot(values, result, display=None):
+    from RH_raschet import calculate_window
+
+    exclusions = display.exclusions if display is not None else {}
     parts = []
+    fitted = dict(result)
     for prefix in RH_PREFIXES:
-        part = window_points(values, result, prefix)
+        part = window_points(values, result, prefix).reset_index(drop=True)
         if part.empty:
             return None
         for key in ("power", "fuel"):
             part[key] = pd.to_numeric(part[key], errors="coerce")
             if not np.isfinite(part[key]).all():
                 raise ValueError(f"Период {result['period']}: недопустимые данные РХ в {prefix}.")
-        part["residual"] = part["fuel"] - (result[f"k_{prefix}"] * part["power"] + result[f"b_{prefix}"])
+        excluded = exclusions.get((result["period"], result["rank"], prefix), ())
+        part["in_fit"] = ~part.index.isin(excluded)
+        if excluded:
+            used = part.loc[part["in_fit"]]
+            fit = calculate_window(used, len(used)) if len(used) >= 2 else None
+            if fit is None or not np.isfinite(fit[:2]).all():
+                raise ValueError("Для пересчёта прямой нужно оставить хотя бы две точки с разной мощностью.")
+            fitted[f"k_{prefix}"], fitted[f"b_{prefix}"], fitted[f"R2_{prefix}"] = map(float, fit)
+        part["residual"] = part["fuel"] - (fitted[f"k_{prefix}"] * part["power"] + fitted[f"b_{prefix}"])
         parts.append(part)
-    power = pd.concat([part["power"] for part in parts])
+    used = pd.concat([part.loc[part["in_fit"]] for part in parts], ignore_index=True)
+    power = used["power"]
     segment = float(power.min()), float(power.max())
-    slopes = np.array([result[f"k_{prefix}"] for prefix in RH_PREFIXES])
-    intercepts = np.array([result[f"b_{prefix}"] for prefix in RH_PREFIXES])
+    slopes = np.array([fitted[f"k_{prefix}"] for prefix in RH_PREFIXES])
+    intercepts = np.array([fitted[f"b_{prefix}"] for prefix in RH_PREFIXES])
     ends = slopes[:, None] * np.array(segment) + intercepts[:, None]
-    fuel = np.r_[parts[0]["fuel"], parts[1]["fuel"], ends.ravel()]
-    return RHPlot(result, *parts, segment, _axis_bounds(segment), _axis_bounds(fuel))
+    fuel = np.r_[used["fuel"], ends.ravel()]
+    return RHPlot(fitted if any(not part["in_fit"].all() for part in parts) else result,
+                  *parts, segment, _axis_bounds(segment), _axis_bounds(fuel))
+
+
+def refit_rh_line(values, result, display, prefix, action):
+    if prefix not in RH_PREFIXES or action not in ("apply", "restore"):
+        raise ValueError("Выберите линию и действие для пересчёта РХ.")
+    key = result["period"], result["rank"], prefix
+    exclusions = dict(display.exclusions)
+    if action == "restore":
+        exclusions.pop(key, None)
+    else:
+        if key not in display.bands:
+            return display
+        plot = prepare_rh_plot(values, result, display)
+        if plot is None:
+            raise ValueError("Для выбранного варианта РХ нет исходных точек.")
+        source = getattr(plot, prefix)
+        visible = plot.visible(prefix, display)
+        excluded = frozenset(source.index.difference(visible.index))
+        if excluded == exclusions.get(key, frozenset()):
+            return display
+        exclusions[key] = excluded
+    updated = replace(display.updated(*key, bounds=None), exclusions=exclusions)
+    prepare_rh_plot(values, result, updated)
+    return updated
 
 
 def rh_preview(values, results, display):
@@ -124,24 +166,25 @@ def rh_preview(values, results, display):
         return []
     renderable = []
     for result in results:
-        plot = prepare_rh_plot(values, result)
+        plot = prepare_rh_plot(values, result, display)
         if plot is None:
             continue
         renderable.append(result)
         period, rank = int(result["period"]), int(result["rank"])
-        arrows = parallel_state_arrows(result, plot.x_axis[:2], plot.y_axis[:2],
+        arrows = parallel_state_arrows(plot.result, plot.x_axis[:2], plot.y_axis[:2],
                                        {"end": (.25, .82), "start": (.72, .24)}, plot.segment)
         series = {}
         for prefix, name in zip(RH_PREFIXES, ("Bчист", "Bзагр")):
-            slope, intercept = float(result[f"k_{prefix}"]), float(result[f"b_{prefix}"])
+            slope, intercept = (float(plot.result[f"k_{prefix}"]), float(plot.result[f"b_{prefix}"]))
             begin, end = (result[f"{prefix}_window_{side}"] for side in ("begin", "end"))
             part = getattr(plot, prefix)
             series[prefix] = {
                 "slope": slope, "intercept": intercept, "date": f"{begin:%d.%m.%Y}",
                 "window": f"{begin:%d.%m.%Y %H:%M} – {end:%d.%m.%Y %H:%M}",
                 "equation": rh_equation(name, slope, intercept),
+                "excluded": int((~part["in_fit"]).sum()),
                 "points": [[float(x), float(y), float(residual), f"{pd.Timestamp(date):%d.%m.%Y %H:%M}"]
-                           for x, y, residual, date in part[["power", "fuel", "residual", "date"]]
+                           for x, y, residual, date in part.loc[part["in_fit"], ["power", "fuel", "residual", "date"]]
                            .itertuples(index=False, name=None)],
             }
         start, end = (result[f"{prefix}_window_begin"] for prefix in RH_PREFIXES)
@@ -150,6 +193,8 @@ def rh_preview(values, results, display):
             "label": f"Вариант №{plot.number} · {start:%d.%m.%Y %H:%M} → {end:%d.%m.%Y %H:%M}",
             "x_axis": plot.x_axis, "y_axis": plot.y_axis, "segment": plot.segment,
             "series": series, "arrows": arrows,
+            "dirty_below": (any(line["excluded"] for line in series.values()) and
+                            not bool(dirty_above_clean(plot.result, plot.segment))),
         })
     selected = select_rh_variants(renderable, values, ranks=display.ranks)
     return [{"period": int(row["period"]), "selected_rank": int(row["rank"]),

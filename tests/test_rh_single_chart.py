@@ -293,6 +293,53 @@ class RHSingleChartTest(unittest.TestCase):
             self.assertEqual((axis.scaling.min, axis.scaling.max, axis.majorUnit), expected)
         pd.testing.assert_frame_equal(values, original)
 
+    def test_refitting_one_line_applies_the_band_and_exports_new_coefficients(self):
+        values = self.values()
+        values.loc[47,"fuel"] += 5_000
+        original = values.copy(deep=True)
+        result = self.candidate(3,201.)
+        result["variant_number"] = 1
+        result["k_start"], result["b_start"] = np.polyfit(values.power.iloc[:48],values.fuel.iloc[:48],1)
+        source = PressureChartData(values,pd.DataFrame(),None,rh_values=values,rh_results=[result])
+        snapshot = CalculationSnapshot(None,[],source,{},(),"")
+        band = snapshot.with_rh_display(1,3,prefix="start",bounds=(-1_000,1_000))
+        selected = band.with_rh_display(1,3,prefix="start",fit="apply")
+        chart = selected.pressure_chart
+        display = chart.rh_display
+        self.assertEqual(display.exclusions,{(1,3,"start"):frozenset({47})})
+        self.assertEqual(display.bands,{})
+        self.assertIs(chart.rh_results,source.rh_results)
+        self.assertIs(selected.sections,snapshot.sections)
+        plot = prepare_rh_plots(values,[result],display=display)[0]
+        fit = np.polyfit(plot.visible("start",display).power,plot.visible("start",display).fuel,1)
+        np.testing.assert_allclose([plot.result["k_start"],plot.result["b_start"]],fit)
+        self.assertNotAlmostEqual(plot.result["k_start"],result["k_start"])
+        self.assertEqual((plot.result["k_end"],plot.result["b_end"]),(result["k_end"],result["b_end"]))
+        preview = rh_preview(values,[result],display)[0]["variants"][0]
+        self.assertEqual(preview["series"]["start"]["excluded"],1)
+        self.assertEqual(len(preview["series"]["start"]["points"]),47)
+        self.assertEqual(len(preview["series"]["end"]["points"]),48)
+        self.assertEqual(preview["series"]["start"]["slope"],plot.result["k_start"])
+        with self.assertRaisesRegex(ValueError,"две точки"):
+            snapshot.with_rh_display(1,3,prefix="start",bounds=(0,0)).with_rh_display(1,3,prefix="start",fit="apply")
+        restored = selected.with_rh_display(1,3,prefix="start",fit="restore").pressure_chart.rh_display
+        self.assertEqual(restored.exclusions,{})
+        self.assertIs(prepare_rh_plots(values,[result],display=restored)[0].result,result)
+        book = Workbook(write_only=True)
+        write_pressure_sheet(book,{},1,len(values),chart)
+        output = io.BytesIO()
+        book.save(output)
+        output.seek(0)
+        saved = load_workbook(output)
+        graph = saved["Графики"]._charts[0]
+        self.assertEqual(saved["Данные РХ"]["F50"].value,"Нет")
+        self.assertEqual(graph.series[0].yVal.numRef.numCache.ptCount,47)
+        xs = [e.v for e in graph.series[2].xVal.numRef.numCache.pt]
+        ys = [e.v for e in graph.series[2].yVal.numRef.numCache.pt]
+        np.testing.assert_allclose(ys,np.polyval(fit,xs))
+        saved.close()
+        pd.testing.assert_frame_equal(values,original)
+
     def test_three_periods_share_sheet_without_crossing_data_or_curve_ranges(self):
         parts, candidates = [], []
         for number in (1, 2, 3):

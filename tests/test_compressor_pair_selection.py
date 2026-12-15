@@ -188,6 +188,62 @@ class PairSelectionTest(unittest.TestCase):
         for actual, expected in zip(chart.vna_top10, tables):
             pd.testing.assert_frame_equal(actual, expected)
 
+    def test_top10_vna_filter_rebuilds_each_method_and_preserves_other_periods_and_calculations(self):
+        from vna_regression import VNARegressionChoice
+
+        original = fixture().with_compressor_pair(1,3).with_compressor_pair(2,3)
+        before = original.pressure_chart
+        limit = float(before.degradation_values.loc[before.degradation_values.period.eq(1),"vna"].min())
+        choices = {1:VNARegressionChoice("range",limit,limit+.01)}
+        filtered = original.with_compressor_vna(choices)
+        chart = filtered.pressure_chart
+        self.assertEqual(chart.compressor_vna_choices,choices)
+        self.assertEqual(chart.compressor_pair_ranks,{2:3})
+        self.assertIs(chart.vna_top10[1],before.vna_top10[1])
+        self.assertIs(chart.degradation_values,before.degradation_values)
+        self.assertIs(chart.degradation_deltas,before.degradation_deltas)
+        self.assertIs(chart.rh_results,before.rh_results)
+        self.assertIs(filtered.data,original.data)
+        self.assertEqual(filtered.vna_regression_choices,original.vna_regression_choices)
+        self.assertEqual(filtered.report_data["economics"],original.report_data["economics"])
+        self.assertEqual(filtered.report_data["periods"][1:],original.report_data["periods"][1:])
+        self.assertEqual(chart.compressor_source.loc[chart.compressor_source.period.eq(1),"vna"].tolist(),
+                         [limit,limit])
+        for method,tables in chart.compressor_candidates.items():
+            first = next(table for table in tables if table.attrs["period_number"]==1)
+            self.assertFalse(first.empty,method)
+            self.assertTrue(first["vna_1"].between(limit-.0005,limit+.0005).all())
+        density = filtered.with_compressor_algorithm(1,2)
+        plots = prepare_compressor_plots(chart.compressor_source,chart.periods,density.pressure_chart.vna_top10,
+                                        density.pressure_chart.compressor_pair_ranks)
+        self.assertEqual(plots[0].points["vna"].tolist(),[limit,limit])
+        restored = density.with_compressor_vna({})
+        self.assertIs(restored.pressure_chart.compressor_source,before.degradation_values)
+        self.assertEqual(restored.pressure_chart.compressor_algorithms,{1:2})
+        strict = original.with_compressor_vna({1:VNARegressionChoice("above",limit)})
+        self.assertFalse(strict.pressure_chart.compressor_source.loc[
+            strict.pressure_chart.compressor_source.period.eq(1),"vna"].le(limit).any())
+
+    def test_reset_vna_filter_restores_distance_candidates_and_their_shares(self):
+        from dataclasses import replace
+        from VNA_full import analyze_period
+        from vna_regression import VNARegressionChoice
+
+        original = fixture()
+        chart = original.pressure_chart
+        first = chart.degradation_values.loc[chart.degradation_values.period.eq(1)]
+        boundary_rows = first.iloc[[0, 1]].assign(
+            date=lambda rows: rows["date"] + pd.Timedelta(minutes=30), vna=[100., 104.])
+        values = pd.concat([chart.degradation_values, boundary_rows], ignore_index=True)
+        period_values = values.loc[values.period.eq(1)]
+        initial, _ = analyze_period(period_values, 1, show_plot=False)
+        initial.attrs["period_number"] = 1
+        self.assertAlmostEqual(initial.iloc[0]["share_percent"], round(initial.iloc[0]["count"] / 7 * 100, 3))
+        chart = replace(chart, degradation_values=values, vna_top10=[initial, *chart.vna_top10[1:]])
+        snapshot = replace(original, pressure_chart=chart)
+        restored = snapshot.with_compressor_vna({1:VNARegressionChoice("range",86.2,86.3)}).with_compressor_vna({})
+        pd.testing.assert_frame_equal(restored.pressure_chart.vna_top10[0], initial)
+
     def test_only_selected_period_changes_and_defaults_are_identical(self):
         original = fixture()
         top10 = [table.copy(deep=True) for table in original.pressure_chart.vna_top10]

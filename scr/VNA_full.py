@@ -488,22 +488,58 @@ def analyze_period(df, period_number, show_plot=True):
     if show_plot:
         plt.show()
 
-    candidates = _find_flexible_vna_intervals(df.loc[valid_vna(df["vna"], unit, percent_max=100)])
-    result_df = pd.DataFrame(candidates)
-    result_df.attrs["vna_unit"] = unit
-
+    candidates = _distance_candidates(df, unit)
     print(
         f"Поиск пар TOP-10: Δt ≤ {MAX_DELTA_T:g} °C, "
         f"Δp ≤ {MAX_DELTA_P:g} мбар, Δη < {MAX_DELTA_ETA:g} п.п.; "
-        f"найдено {len(result_df)} различных выборок ВНА"
+        f"найдено {len(candidates)} различных выборок ВНА"
     )
 
+    result_df = _rank_vna_intervals(candidates, unit)
     if result_df.empty:
         print()
         print("TOP-10 ИНТЕРВАЛОВ VNA ПО МАКСИМАЛЬНОМУ РАССТОЯНИЮ")
         print("Подходящих пар точек не найдено.")
         return result_df, figure
 
+    print()
+    print("=" * 100)
+    print("TOP-10 ИНТЕРВАЛОВ VNA ПО МАКСИМАЛЬНОМУ РАССТОЯНИЮ")
+    print("=" * 100)
+    print(
+        result_df[
+            ["rank", "vna_interval", "count", "share_percent", "delta_days"]
+        ].to_string(index=False)
+    )
+    display_df = result_df.drop(columns=["share_percent"]).copy()
+    for column in ["date_1", "date_2"]:
+        display_df[column] = pd.to_datetime(display_df[column]).dt.strftime(
+            "%d-%m-%Y %H:%M"
+        )
+
+    # Разделители группируют метаданные, точку 1, точку 2 и дельты.
+    display_df.insert(3, "│₁", "│")
+    display_df.insert(display_df.columns.get_loc("eta_1") + 1, "║", "║")
+    display_df.insert(display_df.columns.get_loc("eta_2") + 1, "│₂", "│")
+
+    print()
+    print("=" * 160)
+    print("ИТОГОВАЯ ТАБЛИЦА ПО TOP-10 ИНТЕРВАЛАМ VNA")
+    print("=" * 160)
+    print(display_df.to_string(index=False))
+    return result_df, figure
+
+
+def _distance_candidates(values, unit):
+    accepted = values.loc[valid_vna(values["vna"], unit, percent_max=100)]
+    return _find_flexible_vna_intervals(accepted)
+
+
+def _rank_vna_intervals(candidates, unit):
+    result_df = pd.DataFrame(candidates)
+    result_df.attrs["vna_unit"] = unit
+    if result_df.empty:
+        return result_df
     result_df = result_df.drop(columns=["vna_from", "vna_to"])
     result_df = result_df.sort_values(
         by=["delta_days", "count", "delta_eta"],
@@ -544,39 +580,24 @@ def analyze_period(df, period_number, show_plot=True):
         ]
     ]
 
-    print()
-    print("=" * 100)
-    print("TOP-10 ИНТЕРВАЛОВ VNA ПО МАКСИМАЛЬНОМУ РАССТОЯНИЮ")
-    print("=" * 100)
-    print(
-        result_df[
-            ["rank", "vna_interval", "count", "share_percent", "delta_days"]
-        ].to_string(index=False)
-    )
-
     # Округляем только числовые столбцы. Даты и timedelta округлять через
     # DataFrame.round нельзя: pandas выдаёт предупреждение.
     numeric_columns = result_df.select_dtypes(include="number").columns
     result_df[numeric_columns] = result_df[numeric_columns].round(3)
 
-    display_df = result_df.drop(columns=["share_percent"]).copy()
-    for column in ["date_1", "date_2"]:
-        display_df[column] = pd.to_datetime(display_df[column]).dt.strftime(
-            "%d-%m-%Y %H:%M"
-        )
+    return result_df
 
-    # Разделители группируют метаданные, точку 1, точку 2 и дельты.
-    display_df.insert(3, "│₁", "│")
-    display_df.insert(display_df.columns.get_loc("eta_1") + 1, "║", "║")
-    display_df.insert(display_df.columns.get_loc("eta_2") + 1, "│₂", "│")
 
-    print()
-    print("=" * 160)
-    print("ИТОГОВАЯ ТАБЛИЦА ПО TOP-10 ИНТЕРВАЛАМ VNA")
-    print("=" * 160)
-    print(display_df.to_string(index=False))
-
-    return result_df, figure
+def calculate_distance_top10(values, periods):
+    """Use algorithm 1 on the accepted periods without drawing VNA distributions."""
+    tables = []
+    unit = vna_unit(values)
+    for period in periods.itertuples(index=False):
+        part = values.loc[values["period"].eq(period.period)]
+        table = _rank_vna_intervals(_distance_candidates(part, unit), unit)
+        table.attrs["period_number"] = int(period.period)
+        tables.append(table)
+    return tables
 
 
 # ============================================================

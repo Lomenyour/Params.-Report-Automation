@@ -42,11 +42,13 @@ window.GtuRH = (() => {
     const {selection} = options;
     if (selection.revision !== data.revision) {
       selection.revision = data.revision;
-      selection.period = data.periods[0].period;
-      selection.prefix = null;
-      selection.zoom = 1;
+      if (!data.retain_selection || !data.periods.some(item => item.period === selection.period)) {
+        selection.period = data.periods[0].period;
+        selection.prefix = null;
+        selection.zoom = 1;
+      }
     }
-    let busy = options.busy, current, plot, draft = null, drag = null;
+    let busy = options.busy, current, item, plot, draft = null, drag = null;
     const pickers = html('div', 'gtu-rh-pickers');
     const period = html('select', 'gtu-field');
     period.id = 'gtu-rh-period';
@@ -119,8 +121,20 @@ window.GtuRH = (() => {
       lineButtons[prefix].choice.focus();
     };
     bounds.append(reset);
+    const refitControls = html('div','gtu-rh-refit-controls');
+    const refit = button('Пересчитать по видимым', 'gtu-action gtu-primary');
+    refit.dataset.rhRefit = '';
+    refit.title = 'Исключить скрытые точки из регрессии выбранной линии';
+    refit.onclick = () => update({prefix:selection.prefix,fit:'apply'});
+    const restore = button('Вернуть точки линии');
+    restore.dataset.rhRestore = '';
+    restore.onclick = () => update({prefix:selection.prefix,fit:'restore'});
+    refitControls.append(refit,restore);
     const hint = html('p', 'gtu-caption gtu-rh-hint');
-    toolbar.append(lineChoices, bounds, hint);
+    const warning = html('p','gtu-caption gtu-rh-fit-warning',
+      'После пересчёта красная прямая ниже синей на части диапазона мощности.');
+    warning.setAttribute('role','status');
+    toolbar.append(lineChoices, bounds, refitControls, hint, warning);
     const stage = html('div', 'gtu-rh-stage');
     host.append(pickers, toolbar, stage);
 
@@ -152,31 +166,41 @@ window.GtuRH = (() => {
     }
 
     function paint() {
+      let visibleCount = 0, activeCount = 0;
       for (const prefix of prefixes) {
         const {choice, count} = lineButtons[prefix];
         const active = selection.prefix === prefix;
         const band = active ? draft : bandFor(prefix);
         const [shown, total] = plot.showPoints(prefix, band);
+        if (active) [visibleCount, activeCount] = [shown, total];
+        const excluded = item.series[prefix].excluded;
         choice.setAttribute('aria-pressed', String(active));
         choice.disabled = busy;
-        count.textContent = `${shown}/${total}`;
-        choice.title = `Видно ${shown} из ${total} точек`;
+        count.textContent = `${shown}/${total}${excluded ? ` · исключено ${excluded}` : ''}`;
+        choice.title = `Видно ${shown} из ${total} точек, в регрессии исключено ${excluded}`;
       }
       period.disabled = busy;
       variant.disabled = busy;
       bounds.hidden = !draft;
+      refitControls.hidden = !draft;
       reset.disabled = busy || !bandFor(selection.prefix);
+      refit.disabled = busy || Boolean(drag) || !bandFor(selection.prefix) ||
+        visibleCount < 2 || visibleCount >= activeCount;
+      restore.hidden = !item.series[selection.prefix]?.excluded;
+      restore.disabled = busy;
+      warning.hidden = !item.dirty_below;
       inputs.forEach((input, index) => {
         input.disabled = busy;
         if (draft) input.value = String(Number(Math.abs(draft[index]).toFixed(2)));
       });
-      hint.textContent = draft ? 'Перетащите любую границу полосы поперёк прямой.' :
-        'Выберите линию, чтобы настроить видимость её точек.';
+      hint.textContent = !draft ? 'Выберите линию, чтобы настроить видимость её точек.' :
+        visibleCount < 2 ? 'Для пересчёта оставьте хотя бы две точки с разной мощностью.' :
+        'Перетащите границы полосы поперёк прямой. Для нового уравнения примените пересчёт.';
       plot.showBand(selection.prefix, draft, busy);
     }
 
     function loadVariant() {
-      const item = current.variants.find(entry => entry.rank === Number(variant.value));
+      item = current.variants.find(entry => entry.rank === Number(variant.value));
       plot = drawPlot(stage, item, chooseLine, startDrag);
       setZoom(selection.zoom);
       draft = selection.prefix ? [...(bandFor(selection.prefix) || plot.defaultBand(selection.prefix))] : null;

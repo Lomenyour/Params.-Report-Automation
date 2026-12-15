@@ -297,6 +297,7 @@
       mode:document.activeElement.dataset.top10Mode,
       algorithm:document.activeElement.dataset.compressorAlgorithmChoice,
       pair:document.activeElement.dataset.compressorChoice,
+      degradationAxis:document.activeElement.dataset.degradationAxis,
     } : null;
     if (keepScroll) rememberScroll();
     panel.setAttribute('aria-labelledby', `tab-${selected}`);
@@ -341,6 +342,13 @@
         send('top10Mode', {mode});
       };
       heading.append(tabs);
+      if (data.mode === 'graphs' && data.tables.length) {
+        const filter = element('button','gtu-action','ВНА для ТОП-10');
+        filter.type = 'button';
+        filter.dataset.action = 'compressorVna';
+        filter.disabled = Boolean(model?.running || model?.exporting);
+        heading.append(filter);
+      }
       viewport.id = 'top10-content'; viewport.setAttribute('role','tabpanel');
       viewport.setAttribute('aria-labelledby',`top10-${data.mode}`);
       const resizePlots = [];
@@ -352,7 +360,8 @@
         const periodTitle = element('h4', '', `Период ${item.period}`);
         periodTitle.id = `compressor-period-${item.period}`;
         section.setAttribute('aria-labelledby', periodTitle.id);
-        periodLabel.append(periodTitle, element('span', 'gtu-caption', item.dates));
+        const dates = item.vna_filter ? `${item.dates} · ${item.vna_filter}` : item.dates;
+        periodLabel.append(periodTitle, element('span', 'gtu-caption', dates));
         header.append(periodLabel);
         section.append(header);
         const method = compressorAlgorithms.find(option => option.value === item.algorithm);
@@ -435,6 +444,18 @@
       if (degradationMode==='table') {
         viewport.append(makeTable(data.table), element('p','gtu-caption','— · недостаточно данных для показателя'));
       } else if (data.plot) {
+        const axes = element('div','gtu-degradation-axis');
+        axes.setAttribute('role','group'); axes.setAttribute('aria-label','Правая ось');
+        axes.append(element('span','gtu-caption','Правая ось'));
+        for (const [metric,label] of [['vna','ВНА'],['eta_gtu','КПД ГТУ']]) {
+          const button = element('button','gtu-action',label); button.type='button';
+          button.dataset.degradationAxis = metric;
+          button.disabled = Boolean(model?.running || model?.exporting);
+          button.setAttribute('aria-pressed',String(data.plot.right_metric === metric));
+          button.onclick = () => send('degradationAxis',{metric,revision:data.revision});
+          axes.append(button);
+        }
+        viewport.append(axes);
         degradationEditor=GtuDegradation.mount(viewport,data.plot,{
           send, revision:data.revision, selection:degradationSelection,
           busy:Boolean(model?.running || model?.exporting),
@@ -515,12 +536,16 @@
       if (focus?.mode) byId(`top10-${data.mode}`)?.focus({preventScroll:true});
       else if (focus?.algorithm) panel.querySelector(`[data-compressor-algorithm-choice="${focus.algorithm}"]`)?.focus({preventScroll:true});
       else if (focus?.pair) panel.querySelector(`[data-compressor-choice="${focus.pair}"]`)?.focus({preventScroll:true});
+      else if (focus?.degradationAxis) panel.querySelector(`[data-degradation-axis="${focus.degradationAxis}"]`)?.focus({preventScroll:true});
     });
   }
   function applyState(next) {
     model = next;
     degradationEditor?.setBusy(Boolean(model.running || model.exporting));
     rhEditor?.setBusy(Boolean(model.running || model.exporting));
+    panel.querySelectorAll('[data-degradation-axis],[data-action="compressorVna"]').forEach(button => {
+      button.disabled = Boolean(model.running || model.exporting);
+    });
     root.querySelectorAll('select[data-compressor-pair], select[data-compressor-algorithm]').forEach(node => {
       node.disabled = Boolean(model.running || model.exporting) || !node.value;
     });
@@ -568,7 +593,7 @@
     GtuChoiceField.sync(root);
   }
   function closeDialogLocally() {
-    const opener = {periodEvents:'periodEvents', vnaRegressions:'vnaRegressions', tariffs:'editTariffs',
+    const opener = {periodEvents:'periodEvents', vnaRegressions:dialogPayload?.compressor ? 'compressorVna' : 'vnaRegressions', tariffs:'editTariffs',
                     economicsThresholds:'editEconomicsThresholds',
                     analysisSelection:'editAnalysisSelection'}[dialogPayload?.kind];
     GtuChoiceField.close();
@@ -700,12 +725,17 @@
       method.addEventListener('change', updateFields);
       updateFields();
 
-      const counts = ['Точек Nприв', 'Точек bприв', 'Точек КПД ГТУ'].map(key => summary[key]);
-      const economy = ['Точек Nприв (экономика)', 'Точек bприв (экономика)'].map(key => summary[key]);
-      const interval = key => summary[key].replace(/ \(\d+\)$/, '');
-      section.append(heading, element('small', 'gtu-caption', dates), dialogField('Режим отбора', mode), manual,
-        element('p', 'gtu-caption', `Деградация · ${interval('ВНА для деградации')} · точек N ${counts[0]}, b ${counts[1]}, КПД ${counts[2]}`),
-        element('p', 'gtu-caption', `Экономика · ${interval('ВНА для экономики')} · точек N ${economy[0]}, b ${economy[1]}`));
+      section.append(heading, element('small', 'gtu-caption', dates), dialogField('Режим отбора', mode), manual);
+      if ('compressor_rule' in summary) {
+        section.append(element('p','gtu-caption',`${summary.compressor_rule} · строк в отборе ${summary.rows}`));
+      } else {
+        const counts = ['Точек Nприв', 'Точек bприв', 'Точек КПД ГТУ'].map(key => summary[key]);
+        const economy = ['Точек Nприв (экономика)', 'Точек bприв (экономика)'].map(key => summary[key]);
+        const interval = key => summary[key].replace(/ \(\d+\)$/, '');
+        section.append(
+          element('p', 'gtu-caption', `Деградация · ${interval('ВНА для деградации')} · точек N ${counts[0]}, b ${counts[1]}, КПД ${counts[2]}`),
+          element('p', 'gtu-caption', `Экономика · ${interval('ВНА для экономики')} · точек N ${economy[0]}, b ${economy[1]}`));
+      }
       body.append(section);
       return () => ({period:number, mode:mode.value === 'manual' ? method.value : mode.value,
                      lower:lower.value, upper:upper.value});
@@ -1152,7 +1182,8 @@
     }
     const cancel = element('button', 'gtu-action', periods ? 'Автоматические периоды' : periodEvents || payload.kind==='bookCorrections'?'Закрыть':'Отмена'); cancel.type = 'button';
     cancel.onclick = () => send('dialog', {action: periods ? 'auto' : 'cancel'});
-    const accept = element('button', 'gtu-action gtu-primary', tariffs || economicsThresholds || analysisSelection ? 'Пересчитать' : vnaRegressions ? 'Пересчитать регрессии' : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
+    const regressionAction = payload.compressor ? 'Пересчитать ТОП-10' : 'Пересчитать регрессии';
+    const accept = element('button', 'gtu-action gtu-primary', tariffs || economicsThresholds || analysisSelection ? 'Пересчитать' : vnaRegressions ? regressionAction : periods ? 'Применить периоды' : payload.kind === 'bookMapping' ? 'Подтвердить книгу' : payload.kind === 'mapping' ? 'Подтвердить маппинг' : ['gasPassport','corrections'].includes(payload.kind) ? 'Сохранить' : 'Применить'); accept.type = 'button';
     accept.onclick = () => { if (mappingInputs.some(({factor}) => !factor.reportValidity())) return;
       if (vnaRegressions) { send('dialog', {action:'accept', choices:regressionValues.map(get => get())}); return; }
       if (economicsThresholds) { send('dialog', {action:'accept', periods:economicsThresholdValues.map(get => get())}); return; }

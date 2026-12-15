@@ -84,6 +84,7 @@ window.GtuDegradation = (() => {
 
   function mount(host, plot, {send, revision, selection, busy}) {
     const {periods, metrics, vna_percent_max: vnaPercentMax} = plot;
+    const rightIndex = metrics.findIndex(item => item.key === plot.right_metric);
     const controls = element('div', 'gtu-degradation-controls');
     const periodChoice = element('select', 'gtu-field gtu-degradation-period');
     const metricChoice = element('select', 'gtu-field gtu-degradation-metric');
@@ -155,7 +156,8 @@ window.GtuDegradation = (() => {
     let domain, time, left, right;
 
     function updateAxes() {
-      domain = {time:plot.time.slice(0,2), left:plot.left.slice(0,2), right:[...plot.right], step:plot.left[2]};
+      domain = {time:plot.time.slice(0,2), left:plot.left.slice(0,2), right:plot.right.slice(0,2),
+                step:plot.left[2], rightStep:plot.right[2]};
       if (draft) {
         const item = period(), index = column();
         const timesPadding = Math.max(HALF_HOUR, (item.end - item.start) * .04);
@@ -170,20 +172,32 @@ window.GtuDegradation = (() => {
         return;
       }
       if (!show.checked) return;
-      const [leftLow, leftHigh] = domain.left;
-      let low = leftLow, high = leftHigh;
+      let rightLow = domain.right[0], rightHigh = domain.right[1];
+      let [low, high] = domain.left;
       for (const item of periods) for (const row of item.points) {
-        for (const value of row.slice(2,5)) if (value !== null) {
-          low = Math.min(low, value);
-          high = Math.max(high, value);
+        for (let index=0; index<metrics.length; index++) {
+          const value = row[index+2];
+          if (value === null) continue;
+          if (index === rightIndex) {
+            rightLow = Math.min(rightLow, value);
+            rightHigh = Math.max(rightHigh, value);
+          } else {
+            low = Math.min(low, value);
+            high = Math.max(high, value);
+          }
         }
       }
       domain.step = Math.max(domain.step, Math.ceil((high-low)/(7*domain.step))*domain.step);
       domain.left = [Math.floor(low/domain.step)*domain.step, Math.ceil(high/domain.step)*domain.step];
+      if (rightLow < domain.right[0] || rightHigh > domain.right[1]) {
+        domain.rightStep = tickStep(rightHigh-rightLow, 7);
+        domain.right = [Math.floor(rightLow/domain.rightStep)*domain.rightStep,
+                        Math.ceil(rightHigh/domain.rightStep)*domain.rightStep];
+      }
     }
 
     function y(value, index) {
-      const [low, high] = index === 3 ? right : left;
+      const [low, high] = index === rightIndex ? right : left;
       return Y1 - (value-low)/(high-low)*(Y1-Y0);
     }
 
@@ -218,22 +232,22 @@ window.GtuDegradation = (() => {
       });
       if (!draft) {
         ctx.textAlign='left';
-        const rightStep = overviewValues ? (right[0] >= 50 ? 5 : 10) : tickStep(right[1]-right[0], 7);
-        axisTicks(right, rightStep, value => ctx.fillText(number(value),X1+7,y(value,3)+5));
+        const rightStep = overviewValues ? domain.rightStep : tickStep(right[1]-right[0], 7);
+        axisTicks(right, rightStep, value => ctx.fillText(number(value),X1+7,y(value,rightIndex)+5));
       }
       ctx.textAlign='center';
       ctx.fillText('Дата',(X0+X1)/2,HEIGHT-8);
       ctx.save(); ctx.translate(21,(Y0+Y1)/2); ctx.rotate(-Math.PI/2);
-      ctx.fillText(draft ? metrics[column()].label : 'Nприв, МВт · bприв, нм³/МВт·ч · ηГТУ, %',0,0); ctx.restore();
+      ctx.fillText(draft ? metrics[column()].label : plot.axis_titles[0],0,0); ctx.restore();
       if (!draft) {
         ctx.save(); ctx.translate(WIDTH-15,(Y0+Y1)/2); ctx.rotate(-Math.PI/2);
-        ctx.fillText(`Положение ВНА, ${plot.vna_unit || '%'}`,0,0); ctx.restore();
+        ctx.fillText(plot.axis_titles[1],0,0); ctx.restore();
       }
       ctx.strokeStyle='#777'; ctx.strokeRect(X0,Y0,X1-X0,Y1-Y0);
     }
 
     function dot(date, value, index, color, radius=1.6) {
-      const [low, high] = index === 3 ? right : left;
+      const [low, high] = index === rightIndex ? right : left;
       if (date < time[0] || date > time[1] || value < low || value > high) return;
       ctx.fillStyle=color; ctx.beginPath(); ctx.arc(x(date),y(value,index),radius,0,Math.PI*2); ctx.fill();
     }
@@ -309,7 +323,7 @@ window.GtuDegradation = (() => {
         const labelX=clamp((x(item.start)+x(item.end))/2,X0+40,X1-40);
         item.labels.forEach((text,i) => {
           const level=item.levels[i];
-          const [low,high]=i===3 ? right : left;
+          const [low,high]=i===rightIndex ? right : left;
           if (level!==null && (level<low || level>high)) return;
           const preferred=level===null ? Y0+22+i*24 : y(level,i)-23;
           const base=Math.max(Y0+18,Math.min(Y1-10,preferred<Y0+18 ? preferred+48 : preferred));
@@ -462,7 +476,7 @@ window.GtuDegradation = (() => {
         return;
       }
       if (busy) return;
-      const [low,high]=column()===3 ? right : left;
+      const [low,high]=column()===rightIndex ? right : left;
       const value=low+clamp((Y1-py)/(Y1-Y0),0,1)*(high-low);
       const digits=Math.max(3,Math.min(8,Math.ceil(-Math.log10((high-low)/(Y1-Y0)))));
       const rounded=Number(value.toFixed(digits));

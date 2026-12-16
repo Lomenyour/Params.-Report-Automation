@@ -3,9 +3,10 @@ import numpy as np
 import pandas as pd
 from openpyxl.chart.axis import NumericAxis
 
-from degradation_chart import METRICS, DATA_COLUMNS, _delta_label, _main_scale, prepare_degradation_plot
+from degradation_chart import (METRICS, DATA_COLUMNS, _delta_label, _main_scale, _secondary_scale,
+                               degradation_axis_titles, prepare_degradation_plot)
 from degradation_filters import FUEL_MAX
-from vna_units import VNA_PERCENT_MAX, valid_vna, vna_chart_bounds, vna_unit
+from vna_units import VNA_PERCENT_MAX, valid_vna, vna_unit
 
 
 def _milliseconds(date):
@@ -25,9 +26,15 @@ def degradation_preview(snapshot):
     unit_labels["vna"] = f"ВНА, {unit}"
     axis = NumericAxis()
     points = plot.points if plot is not None else pd.DataFrame(columns=keys)
-    _main_scale(axis, points)
-    lower = pd.Timestamp(chart.periods.date_start.min()).normalize() - pd.DateOffset(months=2)
-    upper = pd.Timestamp(chart.periods.date_end.max()).normalize() + pd.DateOffset(months=2)
+    right_metric = chart.degradation_secondary
+    _main_scale(axis, points, right_metric)
+    left_title, right_title = degradation_axis_titles(right_metric, unit)
+    date_filter = snapshot.analysis_selection.fuel.dates
+    start, end = chart.periods.date_start.min(), chart.periods.date_end.max()
+    if plot is not None and date_filter.active:
+        start, end = plot.points.date.min(), plot.points.date.max()
+    lower = pd.Timestamp(start).normalize() - pd.DateOffset(months=2)
+    upper = pd.Timestamp(end).normalize() + pd.DateOffset(months=2)
     span = (upper - lower).days
     step = next((days for days in (1, 2, 5, 10, 20, 25, 50, 100, 150, 200, 365)
                  if days >= span / 8), 365)
@@ -54,7 +61,7 @@ def degradation_preview(snapshot):
         window = chart.degradation_deltas.attrs.get("vna_windows", {}).get(number) if chart.degradation_deltas is not None else None
         working = (sources["period"].eq(number) if "period" in sources else
                    source_dates.between(period.date_start, period.date_end))
-        vna_rows = working & source_dates.notna() & valid_vna(vna, unit)
+        vna_rows = working & date_filter.select(source_dates) & valid_vna(vna, unit)
         labels = []
         lower_vna, upper_vna = None, None
         if item is not None:
@@ -81,7 +88,9 @@ def degradation_preview(snapshot):
         "bands": [{"period": band.period, "metric": band.metric, "lower": band.lower,
                    "upper": band.upper, "count": len(band.dates)} for band in chart.degradation_filters],
         "left": [axis.scaling.min, axis.scaling.max, axis.majorUnit],
-        "right": list(vna_chart_bounds(points.vna.to_numpy(dtype=float), unit)),
+        "right": list(_secondary_scale(points, right_metric, unit)),
+        "right_metric": right_metric,
+        "axis_titles": [left_title, right_title],
         "vna_unit": unit,
         "vna_percent_max": VNA_PERCENT_MAX,
         "time": [_milliseconds(lower), _milliseconds(upper), step * 86_400_000],

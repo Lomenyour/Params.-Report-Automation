@@ -126,4 +126,6 @@ def vna_regression_summary(periods, delta, economics, choices=None):
             "Точек Nприв (экономика)": int(economy.get("точек регрессии N", 0)),
             "Точек bприв (экономика)": int(economy.get("точек регрессии b", 0)),
         })
+        if "VNA-интервал регрессии газа" in economy:
+            rows[-1]["ВНА для перерасхода"] = economy["VNA-интервал регрессии газа"]
     return pd.DataFrame(rows)

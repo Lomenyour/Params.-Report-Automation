@@ -1,7 +1,7 @@
 """Редактируемая Excel-диаграмма перепадов и таблицы граничных точек."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -36,6 +36,8 @@ from compressor_degradation_chart import (
     prepare_compressor_plots,
 )
 from rh_chart import prepare_rh_plots, add_rh_charts
+from rh_display import RHDisplay
+from vna_regression import VNARegressionChoice, VNARegressionWindow
 from pressure_style import CHANNEL_COLORS, POWER_COLOR, MAJOR_GRID, MINOR_GRID, date_grid, pressure_grid, power_grid
 from vna_units import vna_unit
 
@@ -63,11 +65,24 @@ class PressureChartData:
     rh_values: pd.DataFrame | None = None
     rh_results: list[dict] | None = None
     compressor_pair_ranks: dict[int, int] | None = None
-    compressor_algorithm: int = 1
+    compressor_algorithms: dict[int, int] = field(default_factory=dict)
     vna_top10_algorithms: dict[int, list[pd.DataFrame]] | None = None
     compressor_pair_ranks_by_algorithm: dict[int, dict[int, int]] | None = None
     period_events: tuple[PeriodEvent, ...] = ()
     degradation_filters: tuple = ()
+    rh_display: RHDisplay = field(default_factory=RHDisplay)
+    degradation_secondary: str = "vna"
+    compressor_vna_choices: dict[int, VNARegressionChoice] = field(default_factory=dict)
+    compressor_vna_windows: dict[int, VNARegressionWindow | None] = field(default_factory=dict)
+    compressor_values: pd.DataFrame | None = None
+
+    @property
+    def compressor_candidates(self):
+        return self.vna_top10_algorithms or {1: self.vna_top10}
+
+    @property
+    def compressor_source(self):
+        return self.degradation_values if self.compressor_values is None else self.compressor_values
 
 
 def _number(frame, key):
@@ -324,10 +339,11 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     columns = _source_columns(headers)
     keys = [key for key in pressure_channels(frame) if key in columns]
     compressor_plots = prepare_compressor_plots(
-        source.degradation_values, source.periods, source.vna_top10,
-        source.compressor_pair_ranks,
+        source.compressor_source, source.periods, source.vna_top10,
+        source.compressor_pair_ranks, algorithms=source.compressor_algorithms,
     ) if source.vna_top10 else []
-    rh_plots = prepare_rh_plots(source.rh_values, source.rh_results)
+    rh_plots = prepare_rh_plots(source.rh_values, source.rh_results, ranks=source.rh_display.ranks,
+                               display=source.rh_display)
     if frame.empty or not keys:
         plot = prepare_degradation_plot(
             source.degradation_values, source.periods,
@@ -337,7 +353,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
             sheet.append(["Нет исходных данных для диаграмм."])
             return sheet
         cells, visible_bottom = (
-            add_degradation_chart(sheet, plot, 2)
+            add_degradation_chart(sheet, plot, 2, right_metric=source.degradation_secondary)
             if plot is not None else ({}, 2)
         )
         compressor_cells, compressor_bottom = add_compressor_charts(
@@ -346,7 +362,8 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
         for row, row_cells in compressor_cells.items():
             cells.setdefault(row, {}).update(row_cells)
         visible_bottom = max(visible_bottom, compressor_bottom)
-        rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3, two_columns=False)
+        rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3, two_columns=False,
+                                           display=source.rh_display)
         for row, row_cells in rh_cells.items():
             cells.setdefault(row, {}).update(row_cells)
         if rh_plots:
@@ -515,7 +532,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     if degradation_plot is not None:
         degradation_cells, degradation_bottom = add_degradation_chart(
             sheet, degradation_plot, start_row=1,
-            start_col=DEGRADATION_CHART_COLUMN,
+            start_col=DEGRADATION_CHART_COLUMN, right_metric=source.degradation_secondary,
         )
         for row, cells in degradation_cells.items():
             table_cells.setdefault(row, {}).update(cells)
@@ -530,7 +547,7 @@ def write_pressure_sheet(book, headers, header_row, row_count, source: PressureC
     for row, row_cells in compressor_cells.items():
         table_cells.setdefault(row, {}).update(row_cells)
     visible_bottom = max(visible_bottom, compressor_bottom)
-    rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3,
+    rh_cells, rh_bottom = add_rh_charts(sheet, rh_plots, visible_bottom + 3, display=source.rh_display,
                                      two_columns=degradation_plot is not None)
     for row, row_cells in rh_cells.items():
         table_cells.setdefault(row, {}).update(row_cells)

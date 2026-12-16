@@ -97,6 +97,8 @@ html, body { margin: 0; height: 100%; background: #252525; overflow: hidden; }
 #desktop .gtu-chart-head h3 { font-size: 14px; font-weight: 600; letter-spacing: -.15px; margin: 0 0 4px; }
 #desktop .gtu-chart-head p { color: var(--gtu-sub); font-size: 11px; margin: 0; }
 #desktop .gtu-chart-head .gtu-action { min-height: 28px; padding: 3px 8px; font-size: 11px; }
+#desktop .gtu-economics-annualization { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--gtu-sub); font-size: 11px; }
+#desktop .gtu-economics-annualization select { width: auto; min-height: 28px; padding: 3px 6px; font-size: 11px; }
 #desktop .gtu-chart { width: 100%; height: 242px; display: block; }
 #desktop .gtu-chart text { fill: var(--gtu-sub); font-family: inherit; font-size: 11px; }
 #desktop .gtu-chart .gtu-gridline { stroke: var(--gtu-grid); stroke-width: 1; }
@@ -284,6 +286,9 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-view-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 #desktop .gtu-figure-stage { position: relative; }
 #desktop .gtu-figure { display: block; width: 100%; height: auto; user-select: none; }
+#desktop .gtu-vna-bin-tooltip { position:absolute; z-index:1; pointer-events:none; padding:7px 10px; white-space:nowrap; border:1px solid var(--gtu-line); border-radius:6px; background:var(--gtu-panel); color:var(--gtu-text); font-size:12px; }
+#desktop .gtu-vna-bin-tooltip strong, #desktop .gtu-vna-bin-tooltip span { display:block; }
+#desktop .gtu-vna-bin-tooltip span { margin-top:3px; color:var(--gtu-sub); }
 #desktop .gtu-pressure-head { display:grid; grid-template-columns:minmax(0,1fr) auto; }
 #desktop .gtu-pressure-probe { position:absolute; cursor:crosshair; touch-action:none; user-select:none; }
 #desktop .gtu-period-event-overlay { position:absolute; inset:0; pointer-events:none; }
@@ -346,18 +351,40 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-top10-tabs { display:flex; gap:6px; }
 #desktop .gtu-top10-tabs [aria-selected="true"] { background:var(--gtu-soft-accent); color:var(--gtu-text); border-color:var(--gtu-sub); }
 #desktop .gtu-selected-pair { background:var(--gtu-soft-accent); }
-#desktop .gtu-compressor-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:10px; }
-#desktop .gtu-compressor-controls h4 { margin:0; }
-#desktop .gtu-compressor-select { max-width:100%; width:auto; min-width:260px; }
+#desktop .gtu-compressor-period {
+  container-type:inline-size;
+  padding:14px;
+  border:1px solid var(--gtu-line);
+  border-radius:10px;
+}
+#desktop .gtu-compressor-period + .gtu-compressor-period { margin-top:14px; }
+#desktop .gtu-compressor-header {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px 14px;
+  margin-bottom:12px;
+}
+#desktop .gtu-compressor-heading h4 { margin:0 0 2px; font-size:15px; font-weight:600; }
+#desktop .gtu-compressor-summary { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; font-size:12px; }
+#desktop .gtu-compressor-controls {
+  display:grid;
+  grid-template-columns:minmax(0, 230px) minmax(0, 410px);
+  gap:8px 12px;
+  margin-bottom:10px;
+}
+#desktop .gtu-compressor-field { display:grid; min-width:0; gap:4px; }
+@container (max-width: 395px) {
+  #desktop .gtu-compressor-controls { grid-template-columns:minmax(0, 1fr); }
+}
 #desktop .gtu-compressor-image { width:100%; overflow:auto; margin-top:10px; border-radius:8px; }
 #desktop .gtu-compressor-image .gtu-figure-stage { margin-inline:auto; background:white; border-radius:8px; overflow:hidden; }
-#desktop .gtu-algorithms { display:flex; gap:6px; flex-wrap:wrap; }
-#desktop .gtu-algorithms [aria-pressed="true"] { background:var(--gtu-soft-accent); border-color:var(--gtu-sub); }
-#desktop .gtu-algorithm-description { margin:10px 0 22px; }
-#desktop .gtu-compressor-message { padding:24px 0; }
-#desktop .gtu-compressor-period input[type="radio"] { accent-color:var(--gtu-accent); width:16px; height:16px; }
+#desktop .gtu-compressor-pending { color:var(--gtu-blue); padding-block:4px; }
+#desktop .gtu-compressor-message { background:var(--gtu-soft); padding:12px; border-radius:7px; }
 #desktop .gtu-compressor-period th:first-child,
 #desktop .gtu-compressor-period td:first-child { position:sticky; left:0; background:var(--gtu-panel); z-index:1; }
+#desktop .gtu-compressor-period .gtu-selected-pair td:first-child { background:var(--gtu-soft-accent); }
 #desktop .gtu-overlay { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-height: 0; overflow: hidden; }
 #desktop .gtu-dialog { max-height: calc(100dvh - 40px); min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 #desktop .gtu-dialog-head { flex-shrink: 0; display: flex; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
@@ -371,11 +398,17 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-dialog[data-kind="tariffs"] { width:min(410px,100%); }
 #desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariffs { padding:5px; }
 #desktop .gtu-dialog[data-kind="tariffs"] .gtu-tariff { grid-template-columns:minmax(0,1fr) minmax(84px,39%); }
+#desktop .gtu-analysis-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; min-width:0; margin:0 0 12px; padding:10px; border:1px solid var(--gtu-line); border-radius:6px; }
+#desktop .gtu-analysis-fields legend { padding:0 5px; }
+#desktop .gtu-analysis-fields label { display:grid; gap:4px; min-width:0; }
+#desktop .gtu-analysis-fields input { width:100%; min-width:0; }
+#desktop .gtu-analysis-hourly { display:flex; align-items:center; gap:8px; }
+#desktop .gtu-analysis-hourly input { flex:none; }
 #desktop .gtu-dialog[data-kind="economicsThresholds"] { width:min(510px,100%); }
 #desktop .gtu-economics-threshold-period { padding:10px 0; border-top:1px solid var(--gtu-line); }
 #desktop .gtu-economics-threshold-period h4 { margin:0 0 4px; }
 #desktop .gtu-economics-threshold-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:8px; }
-#desktop .gtu-economics-threshold-fields label { display:grid; gap:4px; min-width:0; font-size:13px; }
+#desktop .gtu-economics-threshold-fields label { display:grid; align-content:start; gap:4px; min-width:0; font-size:13px; }
 #desktop .gtu-economics-threshold-fields input { width:100%; box-sizing:border-box; }
 #desktop .gtu-dialog[data-kind="periodEvents"] .gtu-dialog-body { padding:5px; }
 #desktop .gtu-period-event-form, #desktop .gtu-period-event-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
@@ -454,7 +487,6 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 #desktop .gtu-choice { position:relative; min-width:0; }
 #desktop .gtu-choice .gtu-field { padding-right:27px; width:100%; }
 #desktop .gtu-select-choice .gtu-field[readonly] { cursor:pointer; text-overflow:ellipsis; }
-#desktop .gtu-select-choice.gtu-compressor-select { flex:1 1 320px; max-width:640px; }
 #desktop .gtu-choice-toggle { position:absolute; right:2px; top:2px; bottom:2px; width:25px; border:0; border-radius:6px; background:transparent; color:var(--gtu-sub); padding:0; }
 #desktop .gtu-choice-popup { position:fixed; z-index:1000; box-sizing:border-box; overflow:auto; overscroll-behavior:contain; background:#2c2c2c; color:var(--gtu-text); border:1px solid #454545; border-radius:13px; box-shadow:0 10px 32px #0006; padding:6px; font-size:14px; line-height:1.45; }
 #desktop .gtu-choice-title { padding:3px 9px 7px; font-size:12px; color:var(--gtu-sub); }
@@ -495,6 +527,13 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
   align-items: center;
   gap: 8px 12px;
 }
+#desktop .gtu-degradation-axis {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px;
+  margin:0 5px 7px;
+}
+#desktop .gtu-degradation-axis .gtu-caption { margin-right:4px; }
+#desktop .gtu-degradation-axis .gtu-action { min-height:30px; padding:4px 9px; }
+#desktop .gtu-degradation-axis [aria-pressed="true"] { background:var(--gtu-soft-accent); border-color:var(--gtu-sub); }
 .gtu-degradation-toolbar {
   position: sticky;
   inset-block-start: 0;
@@ -517,3 +556,36 @@ body.gtu-resizing, body.gtu-resizing * { cursor: col-resize !important; user-sel
 .gtu-degradation-legend { justify-content: center; margin: 8px 0 4px; }
 .gtu-degradation-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .gtu-degradation-legend i { width: 7px; height: 7px; border-radius: 50%; }
+
+#desktop .gtu-rh-pickers, #desktop .gtu-rh-lines, #desktop .gtu-rh-bounds, #desktop .gtu-rh-refit-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+#desktop .gtu-rh-pickers {
+  display: grid;
+  grid-template-columns: minmax(85px, 112px) minmax(0, 404px);
+  margin-bottom: 9px;
+}
+#desktop .gtu-rh-picker { display: grid; gap: 4px; min-width: 0; }
+#desktop .gtu-rh-picker select { width: 100%; }
+#desktop .gtu-rh-toolbar { margin-bottom: 8px; }
+#desktop .gtu-rh-toolbar .gtu-action { min-height: 31px; }
+#desktop .gtu-rh-line { display: inline-flex; align-items: center; gap: 7px; min-height: 31px; }
+#desktop .gtu-rh-line[aria-pressed="true"] { background: var(--gtu-soft-accent); border-color: var(--gtu-blue); }
+#desktop .gtu-rh-fit { margin-inline-start: auto; }
+.gtu-rh-chip { width: 9px; height: 9px; border-radius: 50%; }
+.gtu-rh-count { color: var(--gtu-sub); font-variant-numeric: tabular-nums; }
+#desktop .gtu-rh-bounds { margin-top: 8px; align-items: center; }
+#desktop .gtu-rh-refit-controls { margin-top: 6px; align-items: center; }
+#desktop .gtu-rh-fit-warning { margin:5px 0 0; color:var(--gtu-text); }
+#desktop .gtu-rh-bound { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+#desktop .gtu-rh-bound input { width: 72px; min-height: 31px; padding-block: 3px; }
+#desktop .gtu-rh-hint { margin: 5px 0 0; }
+#desktop .gtu-rh-stage { overflow-x: auto; border: 1px solid var(--gtu-line); border-radius: 6px; background: #fff; }
+#desktop .gtu-rh-chart { display: block; width: 100%; min-width: 480px; max-width: 1180px; height: auto; margin: 0 auto; }
+#desktop .gtu-rh-chart text { fill: #1c2430; font-family: Cambria, Georgia, serif; font-size: 16px; }
+#desktop .gtu-rh-chart .gtu-rh-axis { font-size: 20px; }
+.gtu-rh-line-hit { cursor: pointer; }
+.gtu-rh-band-hit { cursor: ns-resize; touch-action: none; }

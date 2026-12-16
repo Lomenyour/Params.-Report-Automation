@@ -52,6 +52,7 @@ class CompressorPlot:
     p_upper: float
     data_first: int = 6
     vna_unit: str = "%"
+    algorithm: int = 1
 
     @property
     def pair_rank(self):
@@ -82,6 +83,15 @@ def compressor_trend_ends(plot):
     )
 
 
+def compressor_tables_by_period(top10_results):
+    return {int(table.attrs.get("period_number", position)): table
+            for position, table in enumerate(top10_results or (), 1) if table is not None}
+
+
+def compressor_empty_reason(table):
+    return (table.attrs.get("empty_reason") if table is not None else None) or "Нет подходящих пар."
+
+
 def selected_compressor_pairs(top10_results, pair_ranks=None):
     """Resolve ranks without sorting, changing or removing TOP-10 rows."""
     by_period = {
@@ -104,7 +114,7 @@ def selected_compressor_pairs(top10_results, pair_ranks=None):
     return selected
 
 
-def prepare_compressor_plots(values, periods, top10_results, pair_ranks=None):
+def prepare_compressor_plots(values, periods, top10_results, pair_ranks=None, *, algorithms=None):
     """Apply the existing filters to the chosen pair of each period."""
     if values is None or values.empty or periods is None or periods.empty:
         return []
@@ -152,6 +162,7 @@ def prepare_compressor_plots(values, periods, top10_results, pair_ranks=None):
         plots.append(CompressorPlot(
             number, selected[[key for key, _ in DATA_COLUMNS if key in selected]].reset_index(drop=True),
             top, lower, upper, t_lower, t_upper, p_lower, p_upper, vna_unit=vna_unit(values),
+            algorithm=(algorithms or {}).get(number, 1),
         ))
     return plots
 
@@ -228,7 +239,8 @@ def _write_data_sheets(book, plots):
             if header:
                 item.fill = PatternFill("solid", fgColor="24476A")
             return item
-        sheet.append([cell(f"Период {plot.period}. Данные деградации компрессора")])
+        sheet.append([cell(f"Период {plot.period}. Данные деградации компрессора · "
+                           f"Алгоритм {plot.algorithm} · Пара №{plot.pair_rank}")])
         sheet.append([cell(_criteria(plot))])
         sheet.append([cell("Сопоставление границ — на точности TOP-10 (3 знака); значения ниже без округления.")])
         sheet.append([])
@@ -393,7 +405,7 @@ def add_compressor_charts(sheet, plots, start_row, *, two_columns=True):
             f"{_letter(column)}{block_row}:{_letter(column + 17)}{block_row}"
         )
         cells.setdefault(block_row, {})[column] = (
-            f"Период {plot.period}. Деградация компрессора — TOP-{plot.pair_rank} ВНА", "period"
+            f"Период {plot.period}. Деградация компрессора — TOP-{plot.pair_rank} ВНА · Алгоритм {plot.algorithm}", "period"
         )
         sheet.row_dimensions[block_row].height = 25
         criteria = _criteria(plot)

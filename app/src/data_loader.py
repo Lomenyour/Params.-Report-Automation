@@ -261,7 +261,7 @@ def prepare_rh_data(source: pd.DataFrame) -> pd.DataFrame:
     columns = ["date", "power", "fuel"]
     columns += [
         name for name in [
-            "fuel_specific", "gas_pressure", "gas_temperature", "q_lower",
+            "fuel_flow", "fuel_specific", "gas_pressure", "gas_temperature", "q_lower",
             "ambient_temperature",
             "hours", "hours_input", "excel_row", "vlo", "fgo", "fso", "fto", "fgo_fto", "vna",
             "power_n"

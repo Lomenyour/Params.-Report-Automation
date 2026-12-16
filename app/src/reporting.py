@@ -18,10 +18,14 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from docx.oxml.ns import qn
 from docxtpl import DocxTemplate
 from jinja2 import Environment, StrictUndefined
 from project_paths import OUTPUT_DIR
-from data_loader import RECORD_HOURS
+from data_loader import PRESSURE_KEYS, RECORD_HOURS, SHORT_NAMES, available_pressure_channels
+from economics import (
+    ANNUALIZE_OPERATING, ANNUALIZE_QUALIFIED, POWER_UPPER, VNA_UPPER, format_economics_interval,
+)
 from periods import period_bounds, select_period_data
 from vna_units import vna_unit
 
@@ -180,9 +184,12 @@ def _vna_value(value: str, unit: str) -> dict[str, str]:
 
 
 def _boundary_context(row: Any, unit: str = "%") -> dict[str, str]:
+    date = _get(row, "дата")
+    if isinstance(date, str) and re.fullmatch(r"\d{2}-\d{2}-\d{4} \d{2}:\d{2}", date):
+        date = pd.to_datetime(date, format="%d-%m-%Y %H:%M", errors="coerce")
     return {
-        "date": _date_value(_get(row, "дата")),
-        "date_short": _date_value(_get(row, "дата"), short=True),
+        "date": _date_value(date),
+        "date_short": _date_value(date, short=True),
         "vlo_pa": _number(_get(row, "ВЛО"), 1),
         "fgo_pa": _number(_get(row, "ФГО"), 1),
         "fso_pa": _number(_get(row, "ФСО"), 1),
@@ -199,6 +206,73 @@ def _pressure_delta_context(values: dict | None) -> dict[str, str]:
     """Разности перепадов в Па; пропуски не превращаются в нули."""
     return {key: _number(_get(values, key), 1)
             for key in ("vlo_pa", "fgo_pa", "fso_pa", "fto_pa", "fgo_fto_pa")}
+
+
+def _read_report_number(value: Any) -> float | None:
+    try:
+        number = float(str(value).strip().replace(",", "."))
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _pressure_boundary_text(point, channels, unit, deltas=None):
+    readings = []
+    missing = []
+    for key, title in channels:
+        value = _read_report_number(point.get(key))
+        if value is None:
+            missing.append(title)
+            continue
+        connector = "—" if readings else "составлял"
+        reading = f"на {title} {connector} {_number(value, 1)} Па"
+        change = _read_report_number((deltas or {}).get(key))
+        if change is not None:
+            label = _number(0 if change == 0 else change, 1)
+            reading += f" (изменение {'+' if change > 0 else ''}{label} Па)"
+        readings.append(reading)
+
+    if not readings:
+        return "данные о перепаде давления отсутствуют"
+
+    text = "перепад давления " + ", ".join(readings)
+    conditions = []
+    vane = _read_report_number(point.get("vna_value", point.get("vna_percent")))
+    if vane is not None:
+        suffix = "°" if unit == "°" else " %"
+        conditions.append(f"положении ВНА = {_number(vane, 1)}{suffix}")
+    power = _read_report_number(point.get("power_n_mw"))
+    if power is not None:
+        conditions.append(f"активной мощности ГТУ = {_number(power, 3)} МВт")
+    if conditions:
+        text += " при " + " и ".join(conditions)
+    if missing:
+        text += ". На этой границе отсутствуют данные по " + ", ".join(missing)
+    return text
+
+
+def _add_pressure_text(periods, available, unit):
+    if available is None:
+        # Legacy snapshots only record the measurements at period boundaries.
+        available = [key for key in PRESSURE_KEYS if any(
+            _read_report_number(period.get("boundary", {}).get(side, {}).get(f"{key}_pa")) is not None
+            for period in periods for side in ("start", "end")
+        )]
+    selected = set(available)
+    if {"fgo", "fto"} <= selected:
+        selected.discard("fgo_fto")
+    channels = [(f"{key}_pa", SHORT_NAMES[key][0]) for key in PRESSURE_KEYS if key in selected]
+    for period in periods:
+        boundary = period.get("boundary", {})
+        start = boundary.get("start", {})
+        end = boundary.get("end", {})
+        deltas = {key: value for key, value in boundary.get("delta", {}).items()
+                  if _read_report_number(start.get(key)) is not None}
+        period["kvou"] = {
+            "start": _pressure_boundary_text(start, channels, unit),
+            "end": _pressure_boundary_text(end, channels, unit, deltas),
+        }
+    return ", ".join(title for _, title in channels)
 
 
 def _delta_context(row: Any) -> dict[str, Any]:
@@ -355,12 +429,36 @@ def _station_context(record=None) -> dict[str, Any]:
     }
 
 
+def _degradation_vna_label(delta_table, number):
+    attrs = delta_table.attrs if delta_table is not None else {}
+    windows = attrs.get("vna_windows", {})
+    interval = attrs.get("vna_intervals", {}).get(number)
+    window = windows.get(number)
+    if window is not None and window.strict_lower:
+        label = window.label
+    else:
+        if window is not None:
+            lower, upper, unit = window.lower, window.upper, window.unit
+        elif number not in windows and interval is not None:
+            lower, upper = interval[:2]
+            unit = attrs.get("vna_unit", "%")
+        else:
+            return "нет данных для отбора"
+        suffix = "°" if unit == "°" else " %"
+        label = f"{_number(lower, None)}{suffix} – {_number(upper, None)}{suffix}"
+    counts = attrs.get("regression_counts", {}).get(number)
+    if counts and not any(counts.values()):
+        label += " (нет точек для регрессии)"
+    return label
+
+
 def _period_delta_context(delta_table, number):
+    row = None
     if delta_table is not None and not delta_table.empty:
         matches = delta_table[delta_table["Период"].astype(str).eq(str(number))]
         if not matches.empty:
-            return _delta_context(matches.iloc[0])
-    return _delta_context(None)
+            row = matches.iloc[0]
+    return {**_delta_context(row), "vna_filter": _degradation_vna_label(delta_table, number)}
 
 
 def _weighted_deltas_context(delta_table):
@@ -383,29 +481,43 @@ def _economics_context(economics_result, nominal_power=None):
     vna_threshold = economics_result.get("vna_threshold")
     unit = economics_result.get("vna_unit", "%")
     power_threshold = nominal_power
-    if economics_result.get('method') == 'period_thresholds_half_hour_v2':
+    if economics_result.get('method') in ('period_thresholds_half_hour_v2', 'period_thresholds_hourly_fuel_v1'):
         power_threshold = economics_result.get('power_threshold')
     if power_threshold is None:
         power_threshold = economics_result.get("power_threshold")
+    period_rows = economics_result.get('periods', [])
+    vna_lower_key = f'Порог ВНА, {unit}'
+    vna_upper_key = VNA_UPPER.format(unit=unit)
     economic_periods = [{
         'number': int(row['Период']),
         'power_threshold_mw': _number(row.get('Порог Nприв, МВт'), None),
-        'vna_threshold': _number(row.get(f'Порог ВНА, {unit}'), None),
+        'power_upper_mw': _number(row.get(POWER_UPPER), None),
+        'vna_threshold': _number(row.get(vna_lower_key), None),
+        'vna_upper': _number(row.get(vna_upper_key), None),
         'vna_threshold_percent': _number(row.get('Порог ВНА, %'), None),
         'underproduction_hours': _number(row.get('Учтено для недовыработки, ч'), 1),
         'fuel_hours': _number(row.get('Учтено для перерасхода, ч'), 1),
         'status': row.get('Статус расчёта', ''),
-    } for row in economics_result.get('periods', [])]
-    thresholds_description = '; '.join(
-        f'период {row["number"]}: Nприв ≥ {row["power_threshold_mw"]} МВт, '
-        f'ВНА ≥ {row["vna_threshold"]} {unit}' for row in economic_periods)
+    } for row in period_rows]
+    thresholds_description = ' '.join(
+        f'Период {int(row["Период"])}. '
+        f'{format_economics_interval("Nприв", row.get("Порог Nприв, МВт"), row.get(POWER_UPPER), "МВт")}, '
+        f'{format_economics_interval("ВНА", row.get(vna_lower_key), row.get(vna_upper_key), unit)}.'
+        for row in period_rows)
     annual_hours = economics_result.get('annualization_hours') or {}
+    annualization_mode = economics_result.get('annualization_mode', ANNUALIZE_QUALIFIED)
+    if not annual_hours:
+        method_note = 'Для местных порогов и годовых часов требуется перерасчёт сохранённых данных.'
+    elif annualization_mode == ANNUALIZE_OPERATING:
+        method_note = 'Годовые значения рассчитаны по общей наработке ГТУ за принятые периоды.'
+    else:
+        method_note = 'Годовые значения рассчитаны по учтённым часам соответствующего вида потерь.'
     return {
         'method': economics_result.get('method', 'legacy'),
+        'annualization_mode': annualization_mode,
         'periods': economic_periods,
-        'thresholds_description': ('Пороги: ' + thresholds_description + '.') if thresholds_description else '',
-        'method_note': 'Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
-            'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.',
+        'thresholds_description': thresholds_description,
+        'method_note': ' '.join(filter(None, (method_note, economics_result.get('fuel_analysis_note')))),
         'annualization_hours': {
             'underproduction': _number(annual_hours.get('underproduction'), 1),
             'fuel': _number(annual_hours.get('fuel'), 1),
@@ -524,6 +636,7 @@ def build_report_data(
                 ),
             },
             "deltas": _period_delta_context(delta_table, index),
+            "compressor_algorithm": 1,
             "vna_top1": _vna_top_context(
                 vna_by_period.get(index), unit
             ),
@@ -545,9 +658,13 @@ def build_report_data(
         input_total = len(source_data) * RECORD_HOURS if source_data is not None else None
         calculated_total = len(rh_data) * RECORD_HOURS
 
+    pressure_channels = available_pressure_channels(rh_data)
+    pressure_labels = _add_pressure_text(periods, pressure_channels, unit)
     return {
         "schema_version": "1.1",
         "vna_unit": unit,
+        "pressure_channels": pressure_channels,
+        "kvou_channels": pressure_labels,
         "station": _station_context(station),
         "turbine": dict(turbine or {"name": "", "number": "", "model": ""}),
         "source": {
@@ -681,24 +798,37 @@ def generate_report(
     economic.setdefault('thresholds_description', '')
     economic.setdefault('method_note', 'Для местных порогов и годовых часов требуется перерасчёт сохранённых данных.')
     economic.setdefault('annualization_hours', {'underproduction': '—', 'fuel': '—'})
+    if economic.get('annualization_mode') == ANNUALIZE_OPERATING:
+        labels = {
+            'Учтённая наработка для расчёта недовыработки по местным порогам, ч':
+                'Наработка для приведения недовыработки к году',
+            'Учтённая наработка для расчёта перерасхода по местным порогам, ч':
+                'Наработка для приведения перерасхода к году',
+        }
+        for text in document.get_docx().element.body.iter(qn('w:t')):
+            if text.text in labels:
+                text.text = labels[text.text]
     context["station"] = _station_context(context.get("station"))
     context.setdefault("turbine", {"name": "", "number": "", "model": ""})
     # Дата относится к моменту формирования Word, а не к запуску расчёта.
     context["current_date"] = datetime.now().strftime("%d.%m.%Y")
-    periods = context.get("periods", [])
-    if isinstance(periods, list) and not isinstance(periods, PeriodCollection):
-        context["periods"] = PeriodCollection(periods)
-    for period in context["periods"]:
-        period.setdefault("boundary", {}).setdefault("delta", _pressure_delta_context(None))
-        for point in ('start','end','delta'):
-            period['boundary'].setdefault(point,{}).setdefault('fso_pa','—')
-        deltas = period.get("deltas", {})
+    periods = PeriodCollection(dict(period) for period in context.get("periods", []))
+    context["periods"] = periods
+    for period in periods:
+        boundary = period["boundary"] = dict(period.get("boundary") or {})
+        boundary.setdefault("delta", _pressure_delta_context(None))
+        for point in ("start", "end", "delta"):
+            boundary[point] = {"fso_pa": "—", **(boundary.get(point) or {})}
+        deltas = period["deltas"] = dict(period.get("deltas") or {})
+        deltas.setdefault("vna_filter", "нет данных для отбора")
         if "show_no_degradation_text" not in deltas:
             values = (deltas.get("n_priv"), deltas.get("b_priv"))
             deltas["show_no_degradation_text"] = any(
                 str(value).strip() in {"0", "0,0", "0,00", "0,000"}
                 for value in values
             )
+    context["kvou_channels"] = _add_pressure_text(periods, context.get("pressure_channels"),
+                                                   context.get("vna_unit", "%"))
     document.render(context, jinja_env=environment)
     document.save(str(output))
     return output

@@ -24,12 +24,13 @@ from json_store import read_json, write_json, transaction
 from parameter_mapping import parameter_for_header, header_unit
 from unit_conversions import canonical_unit, unit_factor, unit_info, unit_conversion, convert_units
 from workbook_formulas import FormulaParser, FormulaEvaluator, node_id, references, data_reference_columns
-from workbook_corrections import CORRECTION_ROLES, correction_role
+from workbook_corrections import CORRECTION_ROLES, POWER_FACTOR_CORRECTION, correction_role
 from workbook_model import compile_model, calculation_scope
 from time_axis import book_date_location, normalize_half_hour_dates, require_unique_dates
 
 MARKER = 'GTU_WORKBOOK_PROFILE_V1'
 PROFILE_SHEET = 'Профиль расчёта'
+BOOK_MAPPING_VERSION = 4
 # role: (user-facing label, canonical analysis units)
 ROLES = {
     'date':('Дата и время',''), 'hours_input':('Наработка исходная','ч'),
@@ -305,13 +306,16 @@ def suggestions(layout,station,unit):
         previous=(old.get(clean(header)) or embedded.get(clean(header))) if header and counts[clean(header)]==1 else (
             by_position.get(col) or embedded_positions.get(col))
         role=previous.get('role','') if previous else suggested_role(header,station)
+        previous_version=(previous.get('mapping_version') or 0) if previous else 0
         # FSO used to have no semantic role and was necessarily a helper.
         # Offer its newly supported role for exact headers on confirmation.
-        if previous and previous.get('mapping_version',0)<3 and not role and suggested_role(header,station)=='fso': role='fso'
+        if previous and previous_version<3 and not role and suggested_role(header,station)=='fso': role='fso'
         # Upgrade old generic correction assignments once. New explicit helper
         # choices carry mapping_version and must remain user-owned thereafter.
-        upgraded=bool(previous and not role and not previous.get('mapping_version') and correction_role(header))
-        if upgraded: role=correction_role(header)
+        correction=correction_role(header) if previous and not role else ''
+        upgraded=bool(correction and (not previous_version or
+                      (correction==POWER_FACTOR_CORRECTION and previous_version<4)))
+        if upgraded: role=correction
         if previous is None and not header and col=='A' and layout.headers.get('B')=='Дата': role='hours_input'
         unit_text=previous.get('unit','') if previous else header_unit(header)
         unit_inferred=bool(role and not unit_text and ROLES[role][1])
@@ -383,7 +387,7 @@ class BookSetup:
         vna_unit = '°' if canonical_unit(bindings.get('vna', {}).get('unit'))=='°' else '%'
         result=pd.DataFrame(index=values.index)
         for role,row in bindings.items():
-            if role not in ROLES or role in ('gas_density','gas_c_h','gas_q_mass','rpm','fuel_flow','relative_humidity','inlet_pressure_drop','exhaust_pressure','exhaust_temperature'):
+            if role not in ROLES or role in ('gas_density','gas_c_h','gas_q_mass','rpm','relative_humidity','inlet_pressure_drop','exhaust_pressure','exhaust_temperature'):
                 continue
             source=values[row['column']]
             if role=='date': result[role]=pd.to_datetime(source,errors='coerce'); continue
@@ -400,6 +404,7 @@ class BookSetup:
         result=result.reset_index(drop=True)
         result.attrs['inlet_pressure_kind']='absolute' if 'p_nk_pa' in bindings else 'drop'
         result.attrs['vna_unit'] = vna_unit
+        result.attrs['fuel_flow_unit'] = bindings.get('fuel_flow', {}).get('unit', '')
         return result
 
     def audit(self,source):
@@ -629,7 +634,7 @@ def confirm(layout,station,unit,rows,*,save=True):
         if role in CORRECTION_ROLES and kind!='computed':
             raise ValueError('Поправка должна иметь расчётный тип: '+col)
         columns.append({'column':col,'header':layout.headers[col] or '', 'role':role,
-                        'unit':source_unit,'kind':kind,'mapping_version':3})
+                        'unit':source_unit,'kind':kind,'mapping_version':BOOK_MAPPING_VERSION})
     columns,recipes=calculation_recipes(layout,columns)
     missing=REQUIRED-assigned
     if not assigned.intersection({'p_nk_pa','inlet_pressure_drop'}): missing.add('p_nk_pa')

@@ -33,7 +33,7 @@ from RH_raschet import (
     plot_selected_windows,
 )
 from VNA_full import run_vna
-from economics import calculate_economics, print_economics
+from economics import ANNUALIZE_OPERATING, calculate_economics, print_economics
 from time_axis import DateValidationError, book_date_location, normalize_half_hour_dates
 from data_assembly import (
     SensorMapping,
@@ -1180,6 +1180,7 @@ class CalculationApp(tk.Tk):
                     vna_data=vna_df,
                     delta_table=output_tables.get("delta"),
                     date_location=book_date_location(file_path, book_setup.bindings['date']['column']),
+                    annualization_mode=ANNUALIZE_OPERATING,
                 )
                 print_economics(economics_result)
 
@@ -1244,6 +1245,7 @@ class CalculationApp(tk.Tk):
                     vna_regression_summary=regression_summary,
                     regression_date_column=book_setup.bindings['date']['column'],
                     automatic_economics_thresholds=economics_result["automatic_thresholds"],
+                    annualization_mode=economics_result["annualization_mode"],
                 )
 
                 pressure_figure = plot_pressure_drops(
@@ -1601,15 +1603,32 @@ class CalculationApp(tk.Tk):
             figsize=(14, max(4.5, 4.5 * rows)),
             squeeze=False,
         )
+        overview._vna_histograms = []
         for index, source_figure in enumerate(figures):
             source_canvas = FigureCanvasAgg(source_figure)
             source_canvas.draw()
             image = np.asarray(source_canvas.buffer_rgba())
             ax = axes[index, 0]
-            ax.imshow(image)
+            artist = ax.imshow(image)
             ax.axis("off")
-            if periods_df is not None and index < len(periods_df):
+            histogram = getattr(source_figure, "_vna_histogram", None)
+            if histogram is not None:
+                period_number, unit, total, bars = histogram
+                image_coordinates = source_figure.transFigure.inverted()
+                bins = []
+                for bar in bars:
+                    count = int(bar.get_height())
+                    if not count:
+                        continue
+                    bounds = bar.get_window_extent().transformed(image_coordinates)
+                    lower = int(bar.get_x())
+                    bins.append((bounds, lower, lower + 1, count))
+                overview._vna_histograms.append((artist, unit, total, bins))
+            elif periods_df is not None and index < len(periods_df):
                 period_number = int(periods_df.iloc[index]["period"])
+            else:
+                period_number = None
+            if period_number is not None:
                 ax.set_title(f"ВНА — период {period_number}", fontsize=11)
         apply_figure_font(overview)
         overview.subplots_adjust(hspace=0.18, top=0.98, bottom=0.02)
@@ -1624,7 +1643,7 @@ class CalculationApp(tk.Tk):
         self._show_top10_tables(results.get("vna_results", []))
         self._show_table("delta", results.get("delta_table"))
         self._show_table("economics", results.get("economics_table"))
-        self._show_figure("rh", results.get("rh_figure"))
+        self._show_rh(results.get("rh_figure"))
         snapshot = self.last_result
         if snapshot.station_tariffs is not None:
             try:
@@ -1634,6 +1653,9 @@ class CalculationApp(tk.Tk):
                 self._append_log(f'Расчёт завершён, но тарифы не сохранены: {error}\n')
                 messagebox.showwarning('Тарифы не сохранены',
                     f'Результаты расчёта доступны, но сохранить тарифы не удалось.\n{error}', parent=self)
+
+    def _show_rh(self, figure):
+        self._show_figure("rh", figure)
 
     def generate_excel_report(self):
         self._start_export("Excel")

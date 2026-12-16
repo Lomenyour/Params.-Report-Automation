@@ -9,8 +9,11 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scr"))
 from app import delta_table_for_display  # noqa: E402
-from economics import calculate_economics  # noqa: E402
-from reporting import _delta_context, build_report_data  # noqa: E402
+from economics import (  # noqa: E402
+    ANNUALIZE_OPERATING, ANNUALIZE_QUALIFIED, FUEL_HOURS, POWER_HOURS, calculate_economics,
+)
+from periods import apply_period_summary, describe_periods  # noqa: E402
+from reporting import _delta_context, _economics_context, build_report_data  # noqa: E402
 
 
 class AnnualizedEconomicsTest(unittest.TestCase):
@@ -112,6 +115,43 @@ class AnnualizedEconomicsTest(unittest.TestCase):
         result = self.calculate(invalid)
         self.assertEqual(result['annualization_hours'], {'underproduction': 4., 'fuel': 4.})
         self.assertAlmostEqual(result['annualized']['fuel_overrun_nm3'],self.calculate(self.deltas)['annualized']['fuel_overrun_nm3'])
+
+    def test_operating_mode_uses_the_measured_working_rows_in_both_denominators(self):
+        source = self.data.assign(power_n=100.)
+        extra = source.iloc[[0, 0, 0]].copy()
+        extra['date'] = source['date'].iloc[0] + pd.to_timedelta([.5, 1.5, 12], unit='h')
+        extra['power_n'] = [100., 0., 100.]
+        extra['power'] = [np.nan, 100., 100.]
+        marked = apply_period_summary(pd.concat([source, extra], ignore_index=True), self.periods)
+        periods = describe_periods(marked)
+        self.assertEqual(periods['records'].tolist(), [5, 4])
+        data = marked.loc[(marked['period'] > 0) & (marked['power'] > 10)].copy()
+        data.loc[data['date'] == self.data['date'].iloc[1], 'fuel_specific'] = np.nan
+
+        operating = calculate_economics(data, periods, 2., 100., delta_table=self.deltas,
+                                        annualization_mode=ANNUALIZE_OPERATING)
+        qualified = calculate_economics(data, periods, 2., 100., delta_table=self.deltas,
+                                        annualization_mode=ANNUALIZE_QUALIFIED)
+        self.assertEqual(operating['annualization_hours'], {'underproduction': 4.5, 'fuel': 4.5})
+        self.assertEqual(qualified['annualization_hours'], {'underproduction': 4., 'fuel': 3.5})
+        self.assertEqual(operating['total_period_hours'], 6.)
+        self.assertEqual([row['Наработка, ч'] for row in operating['periods']], [2.5, 2.])
+        pd.testing.assert_frame_equal(operating['row_losses'], qualified['row_losses'])
+        table = operating['table'].set_index('Период')
+        total = table.loc['ИТОГО']
+        self.assertEqual(total['Наработка, ч'], 4.5)
+        for key, column in (('underproduction_mwh', 'Недовыработка, МВт·ч'),
+                            ('underproduction_rub', 'Недовыработка, руб'),
+                            ('fuel_overrun_nm3', 'Перерасход, нм³'),
+                            ('fuel_overrun_rub', 'Перерасход, руб'),
+                            ('total_cost_rub', 'Общие издержки, руб')):
+            self.assertAlmostEqual(operating['annualized'][key], total[column] * 8760 / 4.5)
+        annual = table.loc['Суммарные издержки, приведенные к году эксплуатации']
+        self.assertEqual(annual[[POWER_HOURS, FUEL_HOURS, 'Статус расчёта']].tolist(),
+                         [4.5, 4.5, 'По наработке'])
+        context = _economics_context(operating)
+        self.assertEqual(context['annualization_hours'], {'underproduction': '4,5', 'fuel': '4,5'})
+        self.assertIn('по общей наработке', context['method_note'])
 
     def test_missing_delta_hours_uses_period_duration(self):
         result = self.calculate(pd.DataFrame({"Период": [1, 2]}))

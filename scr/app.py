@@ -33,7 +33,7 @@ from RH_raschet import (
     plot_selected_windows,
 )
 from VNA_full import run_vna
-from economics import calculate_economics, print_economics
+from economics import ANNUALIZE_OPERATING, calculate_economics, print_economics
 from time_axis import DateValidationError, book_date_location, normalize_half_hour_dates
 from data_assembly import (
     SensorMapping,
@@ -1180,6 +1180,7 @@ class CalculationApp(tk.Tk):
                     vna_data=vna_df,
                     delta_table=output_tables.get("delta"),
                     date_location=book_date_location(file_path, book_setup.bindings['date']['column']),
+                    annualization_mode=ANNUALIZE_OPERATING,
                 )
                 print_economics(economics_result)
 
@@ -1244,6 +1245,7 @@ class CalculationApp(tk.Tk):
                     vna_regression_summary=regression_summary,
                     regression_date_column=book_setup.bindings['date']['column'],
                     automatic_economics_thresholds=economics_result["automatic_thresholds"],
+                    annualization_mode=economics_result["annualization_mode"],
                 )
 
                 pressure_figure = plot_pressure_drops(

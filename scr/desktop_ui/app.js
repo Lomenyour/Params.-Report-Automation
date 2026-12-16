@@ -63,6 +63,15 @@
       const button = panel.querySelector(`[data-action="${action}"]`);
       if (button) button.disabled = !model?.[enabled];
     }
+    const select = byId('economics-annualization');
+    const annualization = model?.economicsAnnualization;
+    if (select && annualization) {
+      if (!select.options.length) {
+        for (const [value, label] of Object.entries(annualization.labels)) select.add(new Option(label, value));
+      }
+      select.value = annualization.mode;
+      select.disabled = !model.canEditTariffs;
+    }
   }
 
   function initializePressureProbe(stage, readoutHost, probe) {
@@ -512,6 +521,13 @@
     } else if (data.type === 'table') {
       if (selected === 'economics') {
         const actions = element('div', 'gtu-row');
+        const label = element('label', 'gtu-economics-annualization', 'Приведение к году');
+        const annualization = element('select', 'gtu-field');
+        annualization.id = 'economics-annualization';
+        annualization.disabled = true;
+        annualization.onchange = () => send('economicsAnnualization', {mode: annualization.value});
+        label.append(annualization);
+        actions.append(label);
         for (const [action, label] of economicsActions) {
           const button = element('button', 'gtu-action', label);
           button.type = 'button';

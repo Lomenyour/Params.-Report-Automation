@@ -15,7 +15,8 @@ sys.path[:0]=[str(ROOT/'scr'),str(ROOT/'tests')]
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from desktop_app import DesktopWindow
-from economics import LocalEconomicsThresholds, POWER_HOURS
+from economics import ANNUALIZE_OPERATING, ANNUALIZE_QUALIFIED, LocalEconomicsThresholds, POWER_HOURS
+from periods import describe_periods
 from test_period_economics import fixture,calculate
 from test_vna_regression_modes import fixture as snapshot_fixture
 
@@ -97,7 +98,7 @@ try:
     document.querySelector('[data-threshold=vna]').value='63,25';
     document.querySelector('.gtu-dialog input').dispatchEvent(
       new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));""")
-    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table').textContent.includes('63.250')")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table')?.textContent.includes('63.250')")
     applied = c.last_result
     assert applied.local_economics_thresholds == {1: LocalEconomicsThresholds(119., 63.25)}
     assert dict(applied.sections)['Экономика'].iloc[0][POWER_HOURS] == .5
@@ -117,7 +118,7 @@ try:
     document.querySelector('[data-threshold=vna]').value='';
     document.querySelector('[data-threshold=vna_upper]').value='63,5';
     document.querySelector('.gtu-dialog .gtu-primary').click()""")
-    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table').textContent.includes('Верхняя граница Nприв')")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table')?.textContent.includes('Верхняя граница Nприв')")
     assert c.last_result.local_economics_thresholds == {1: LocalEconomicsThresholds(power_upper=119., vna_upper=63.5)}
     assert dict(c.last_result.sections)['Экономика'].iloc[0][POWER_HOURS] == .5
 
@@ -132,22 +133,41 @@ try:
       - document.querySelector('[data-threshold=power_upper]').getBoundingClientRect().top)<1""")
     window.view.grab().save(str(QA_OUTPUT/'economics_thresholds_900.png'))
     js("document.querySelectorAll('[data-threshold=vna]')[1].value='105';document.querySelector('.gtu-dialog .gtu-primary').click()")
-    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table').textContent.includes('105.000')")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table')?.textContent.includes('105.000')")
     assert c.last_result.local_economics_thresholds[3] == LocalEconomicsThresholds(vna=105.)
     assert dict(c.last_result.sections)['Экономика'].iloc[1][POWER_HOURS] == 0.
 
     js(f'{open_button}.click()')
     wait("document.querySelector('.gtu-dialog')?.dataset.kind==='economicsThresholds'")
     js("[...document.querySelectorAll('.gtu-dialog input')].forEach(input=>input.value='');document.querySelector('.gtu-dialog .gtu-primary').click()")
-    wait("!document.querySelector('.gtu-dialog') && !document.querySelector('.gtu-data-table').textContent.includes('Верхняя граница Nприв')")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table')?.textContent.includes('Верхняя граница Nприв') === false")
     assert not c.last_result.local_economics_thresholds
     pd.testing.assert_frame_equal(dict(c.last_result.sections)['Экономика'],dict(original.sections)['Экономика'])
 
-    sample = original.pressure_chart.rh_values
+    chart = original.pressure_chart
+    periods = describe_periods(chart.rh_values)
+    operating = replace(original, pressure_chart=replace(chart, periods=periods)).with_annualization_mode(ANNUALIZE_OPERATING)
+    c.last_result = operating
+    c._update_input_controls()
+    c._show_table('economics', dict(operating.sections)['Экономика'])
+    selector = 'document.getElementById("economics-annualization")'
+    wait(f'{selector}?.value==="{ANNUALIZE_OPERATING}" && !{selector}.disabled')
+    assert js(f'Array.from({selector}.options, option => option.text).join(" | ")') == 'По наработке | По учтённым часам'
+    assert operating.report_data['economics']['annualization_hours'] == {'underproduction': '5,5', 'fuel': '5,5'}
+    js(f'{selector}.value="{ANNUALIZE_QUALIFIED}"; {selector}.dispatchEvent(new Event("change"))')
+    wait("document.querySelector('.gtu-data-table')?.textContent.includes('По учтённым часам')")
+    assert c.last_result.annualization_mode == ANNUALIZE_QUALIFIED
+    assert c.last_result.report_data['economics']['annualization_hours'] != operating.report_data['economics']['annualization_hours']
+    js(f'{selector}.value="{ANNUALIZE_OPERATING}"; {selector}.dispatchEvent(new Event("change"))')
+    wait("document.querySelector('.gtu-data-table')?.textContent.includes('По наработке')")
+    assert c.last_result.annualization_mode == ANNUALIZE_OPERATING
+    pd.testing.assert_frame_equal(dict(c.last_result.sections)['Экономика'], dict(operating.sections)['Экономика'])
+
+    sample = operating.pressure_chart.rh_values
     paired = sample.assign(fuel_flow=sample.power * sample.fuel_specific,
                            fuel=sample.power * sample.fuel_specific)
-    c.last_result = replace(original, pressure_chart=replace(
-        original.pressure_chart, rh_values=paired, degradation_values=paired))
+    c.last_result = replace(operating, pressure_chart=replace(
+        operating.pressure_chart, rh_values=paired, degradation_values=paired))
     c.chart_tabs.select('rh')
     analysis_button = 'document.querySelector(\'[data-action="editAnalysisSelection"]\')'
     wait(f'{analysis_button} && !{analysis_button}.disabled')
@@ -159,19 +179,20 @@ try:
     document.querySelector('[name=minimum]').value='1000';
     document.querySelector('[name=hourly]').checked=true;
     document.querySelector('.gtu-dialog .gtu-primary').click()""")
-    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table').textContent.includes('пригодных окон')")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table')?.textContent.includes('пригодных окон')")
     assert c.last_result.analysis_selection.hourly
     assert c.last_result.analysis_selection.fuel.minimum==1000.
     c.chart_tabs.select('economics')
-    wait("document.querySelector('.gtu-data-table').textContent.includes('точка представляет 1 ч')")
+    wait("document.querySelector('.gtu-data-table')?.textContent.includes('точка представляет 1 ч')")
+    assert c.last_result.report_data['economics']['annualization_hours'] == {'underproduction': '5,5', 'fuel': '5,5'}
     js(f'{analysis_button}.click()')
     wait("document.querySelector('.gtu-dialog')?.dataset.kind==='analysisSelection'")
     js("""[...document.querySelectorAll('.gtu-dialog button')]
       .find(button => button.textContent==='Вернуть полный расчёт').click();
     document.querySelector('.gtu-dialog .gtu-primary').click()""")
-    wait("!document.querySelector('.gtu-dialog') && !document.querySelector('.gtu-data-table').textContent.includes('точка представляет 1 ч')")
+    wait("!document.querySelector('.gtu-dialog') && document.querySelector('.gtu-data-table')?.textContent.includes('точка представляет 1 ч') === false")
     assert not c.last_result.analysis_selection.active
     assert not errors,errors
-    print('PASS: economy table, local closed ranges, analysis selection from empty RH and reset')
+    print('PASS: economy table, local closed ranges, both annual modes, hourly gas and reset')
 finally:
     window.close();app.processEvents()

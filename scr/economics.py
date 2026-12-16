@@ -18,6 +18,12 @@ B_MIN = 150.0
 T_MIN, T_MAX = -40.0, 50.0
 WORKING_SHARE = .80
 ANNUAL_HOURS = 8760.0
+ANNUALIZE_OPERATING = 'operating_hours'
+ANNUALIZE_QUALIFIED = 'qualified_hours'
+ANNUALIZATION_LABELS = {
+    ANNUALIZE_OPERATING: 'По наработке',
+    ANNUALIZE_QUALIFIED: 'По учтённым часам',
+}
 POWER_HOURS = 'Учтено для недовыработки, ч'
 FUEL_HOURS = 'Учтено для перерасхода, ч'
 POWER_UPPER = 'Верхняя граница Nприв, МВт'
@@ -182,7 +188,8 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
                         electricity_price_rub_per_mwh, power_threshold=None,
                         vna_data=None, electricity_cost_rub_per_mwh=0.,
                         delta_table=None, nominal_hours=None, *, date_location=None, vna_windows=None,
-                        filters=(), local_thresholds=None, analysis=AnalysisSelection()):
+                        filters=(), local_thresholds=None, analysis=AnalysisSelection(),
+                        annualization_mode=ANNUALIZE_QUALIFIED):
     """Своё окно режима/часы для каждого периода и каждого вида потерь.
 
     power_threshold/nominal_hours оставлены для совместимости вызывающего
@@ -191,6 +198,8 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     """
     from RH_raschet import build_power_distribution
 
+    if annualization_mode not in ANNUALIZATION_LABELS:
+        raise ValueError('Выберите режим приведения экономики к году.')
     location = date_location or 'Экономика'
     vna_windows = vna_windows or {}
     original = pd.to_datetime(data['date'], errors='coerce')
@@ -231,7 +240,9 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     gas_windows = (delta_table.attrs.get('vna_windows', vna_windows)
                    if analysis.fuel.dates.active and delta_table is not None else vna_windows)
     fuel_periods = set()
-    for row in periods_df.itertuples(index=False):
+    # The period summary counts working rows by measured N before loss filters.
+    operating_hours_by_period = _num(periods_df, 'records') * DT_HOURS
+    for row, period_operating_hours in zip(periods_df.itertuples(index=False), operating_hours_by_period):
         number = int(row.period)
         if analysis.fuel.dates.overlaps(row.date_start, row.date_end):
             fuel_periods.add(number)
@@ -355,6 +366,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
             'Период': number, 'Начало': pd.Timestamp(row.date_start), 'Конец': pd.Timestamp(row.date_end),
             'Недовыработка, МВт·ч': n_mwh, 'Недовыработка, руб': n_money,
             'Перерасход, нм³': b_nm3, 'Перерасход, руб': b_money, 'Общие издержки, руб': n_money + b_money,
+            'Наработка, ч': period_operating_hours if np.isfinite(period_operating_hours) else None,
             'Порог Nприв, МВт': n_limit, vna_column: vna_limit,
             POWER_UPPER: limits.power_upper, vna_upper_column: limits.vna_upper,
             POWER_HOURS: n_hours, FUEL_HOURS: b_hours,
@@ -385,14 +397,18 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
     )
     n_hours = float(sum(part[POWER_HOURS] for part in periods))
     b_hours = float(sum(part[FUEL_HOURS] for part in periods))
-    total.update({POWER_HOURS: n_hours, FUEL_HOURS: b_hours,
+    operating_hours = _strict_sum(operating_hours_by_period)
+    total.update({'Наработка, ч': operating_hours, POWER_HOURS: n_hours, FUEL_HOURS: b_hours,
                   'Статус расчёта': 'рассчитано' if all(np.isfinite(total[k]) for k in quantities) else 'есть недоступные результаты'})
+    annual_n_hours, annual_b_hours = (
+        (operating_hours, operating_hours) if annualization_mode == ANNUALIZE_OPERATING else (n_hours, b_hours)
+    )
     annualized = {}
     for name, key, denominator in (
-        ('underproduction_mwh', 'Недовыработка, МВт·ч', n_hours),
-        ('underproduction_rub', 'Недовыработка, руб', n_hours),
-        ('fuel_overrun_nm3', 'Перерасход, нм³', b_hours),
-        ('fuel_overrun_rub', 'Перерасход, руб', b_hours),
+        ('underproduction_mwh', 'Недовыработка, МВт·ч', annual_n_hours),
+        ('underproduction_rub', 'Недовыработка, руб', annual_n_hours),
+        ('fuel_overrun_nm3', 'Перерасход, нм³', annual_b_hours),
+        ('fuel_overrun_rub', 'Перерасход, руб', annual_b_hours),
     ):
         annualized[name] = total[key] * ANNUAL_HOURS / denominator if denominator > 0 else np.nan
     annualized['total_cost_rub'] = annualized['underproduction_rub'] + annualized['fuel_overrun_rub']
@@ -405,7 +421,9 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
          'Перерасход, нм³': annualized['fuel_overrun_nm3'], 'Перерасход, руб': annualized['fuel_overrun_rub']},
         {'Период': 'Упущенная выгода, связанная с недопоставкой электроэнергии в сеть, приведенная к году эксплуатации',
          'Недовыработка, МВт·ч': annualized['underproduction_mwh'], 'Недовыработка, руб': annualized['underproduction_rub']},
-        {'Период': 'Суммарные издержки, приведенные к году эксплуатации', 'Общие издержки, руб': annualized['total_cost_rub']},
+        {'Период': 'Суммарные издержки, приведенные к году эксплуатации',
+         'Общие издержки, руб': annualized['total_cost_rub'], POWER_HOURS: annual_n_hours, FUEL_HOURS: annual_b_hours,
+         'Статус расчёта': ANNUALIZATION_LABELS[annualization_mode]},
         {'Период': 'Длительность принятых периодов', 'Наработка, ч': total_period_hours},
         {'Период': 'Учтённые часы недовыработки: местные пороги и качество', 'Наработка, ч': n_hours},
         {'Период': 'Учтённые часы перерасхода: местные пороги и качество', 'Наработка, ч': b_hours},
@@ -427,7 +445,8 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
         extras.append({'Период': ' '.join(notes)})
     table = pd.DataFrame(periods + extras).reindex(columns=columns)
     return dict(table=table, annualized=annualized, total_period_hours=total_period_hours,
-        annualization_hours={'underproduction': n_hours, 'fuel': b_hours}, periods=periods,
+        annualization_mode=annualization_mode, operating_hours=operating_hours,
+        annualization_hours={'underproduction': annual_n_hours, 'fuel': annual_b_hours}, periods=periods,
         automatic_thresholds=automatic_thresholds,
         row_losses=pd.DataFrame(row_losses),
         distribution=pd.concat([table for name, table in distributions if name == 'vna'], ignore_index=True) if distributions else pd.DataFrame(),
@@ -443,7 +462,7 @@ def calculate_economics(data, periods_df, gas_price_rub_per_m3,
 def print_economics(result):
     print('\n' + '=' * 90)
     print('ЭКОНОМИКА: местные пороги каждого периода; каждая пригодная строка × 0,5 ч.')
-    print('Годовой знаменатель — учтённые часы соответствующего вида потерь.')
+    print(f'Приведение к году — {ANNUALIZATION_LABELS[result["annualization_mode"]]}.')
     unit = result.get('vna_unit', '%')
     vna_column = f'Порог ВНА, {unit}'
     for period in result['periods']:

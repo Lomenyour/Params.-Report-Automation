@@ -36,7 +36,7 @@ from compressor_degradation_chart import (
 )
 from compressor_preview import render_compressor_preview
 from degradation_preview import degradation_preview
-from economics import LocalEconomicsThresholds
+from economics import ANNUALIZATION_LABELS, ANNUALIZE_OPERATING, LocalEconomicsThresholds
 from fuel_selection import AnalysisSelection
 from pressure_probe import pressure_probe_payload
 from rh_display import rh_preview
@@ -669,6 +669,10 @@ class DesktopController(QObject):
             "vnaRegressionAvailable": self._vna_regression_available(),
             "canEditTariffs": self._can_edit_tariffs(),
             "canEditEconomicsThresholds": self._can_edit_economics_thresholds(),
+            "economicsAnnualization": {
+                "mode": self.last_result.annualization_mode if self.last_result is not None else ANNUALIZE_OPERATING,
+                "labels": ANNUALIZATION_LABELS,
+            },
         }
 
     def _pressure_events_state(self):
@@ -821,6 +825,10 @@ class DesktopController(QObject):
                              + ", ".join(map(str, sorted(affected))) + ".\n")
             return
         self._show_table("economics", dict(updated.sections)["Экономика"])
+        if updated.annualization_mode != result["snapshot"].annualization_mode:
+            self.status_label.configure(text="Экономика пересчитана")
+            self._append_log(f"Приведение к году — {ANNUALIZATION_LABELS[updated.annualization_mode]}.\n")
+            return
         if updated.local_economics_thresholds != result["snapshot"].local_economics_thresholds:
             self.status_label.configure(text="Экономика пересчитана")
             self._append_log("Экономика пересчитана по местным порогам.\n")
@@ -1274,6 +1282,14 @@ class DesktopController(QObject):
             return
         if name == "editEconomicsThresholds":
             self.open_economics_thresholds()
+            return
+        if name == "economicsAnnualization":
+            mode = payload.get("mode")
+            if self._can_edit_tariffs() and isinstance(mode, str) and mode in ANNUALIZATION_LABELS:
+                snapshot = self.last_result
+                if mode != snapshot.annualization_mode:
+                    self._start_snapshot_update(lambda: snapshot.with_annualization_mode(mode),
+                                                "Пересчёт годовой экономики")
             return
         if name == "editAnalysisSelection":
             if self._can_edit_tariffs() and self.last_result.regression_date_column is not None:

@@ -7,6 +7,7 @@ from pathlib import Path
 from numbers import Integral
 from typing import Any, TYPE_CHECKING
 
+from economics import ANNUALIZE_QUALIFIED
 from fuel_selection import AnalysisSelection
 from rh_display import RHDisplay
 
@@ -41,6 +42,7 @@ class CalculationSnapshot:
     automatic_economics_thresholds: dict[int, LocalEconomicsThresholds] = field(default_factory=dict)
     local_economics_thresholds: dict[int, LocalEconomicsThresholds] = field(default_factory=dict)
     analysis_selection: AnalysisSelection = field(default_factory=AnalysisSelection)
+    annualization_mode: str = ANNUALIZE_QUALIFIED
 
     def with_tariffs(self, tariffs: StationTariffs) -> CalculationSnapshot:
         """Update monetary results with the selection and loss columns already accepted."""
@@ -60,6 +62,23 @@ class CalculationSnapshot:
             raise ValueError("Издержки выходят за числовой диапазон. Проверьте тарифы.")
         return replace(self, station_tariffs=tariffs,
                        sections=[(key, table if key == "Экономика" else result) for key, result in self.sections],
+                       report_data=update_economics_report(self.report_data, economics))
+
+    def with_annualization_mode(self, mode: str) -> CalculationSnapshot:
+        from reporting import update_economics_report
+        from vna_regression import resolve_vna_regression_windows
+
+        if mode == self.annualization_mode:
+            return self
+        chart = self.pressure_chart
+        if chart is None or chart.rh_values is None or self.station_tariffs is None:
+            raise ValueError("Сначала выполните расчёт экономики.")
+        windows = resolve_vna_regression_windows(chart.rh_values, chart.periods, self.vna_regression_choices)
+        economics = self._calculate_economics(self.station_tariffs, chart.degradation_deltas,
+                                              windows, chart.degradation_filters, annualization_mode=mode)
+        return replace(self, annualization_mode=mode,
+                       sections=[(key, economics["table"] if key == "Экономика" else result)
+                                 for key, result in self.sections],
                        report_data=update_economics_report(self.report_data, economics))
 
     def with_local_economics_thresholds(self, thresholds: dict[int, LocalEconomicsThresholds]) -> CalculationSnapshot:
@@ -229,7 +248,8 @@ class CalculationSnapshot:
             data.apply_economic_result(economics, self.regression_date_column)
         return data
 
-    def _calculate_economics(self, tariffs, delta, windows, filters, *, local_thresholds=None, analysis=None):
+    def _calculate_economics(self, tariffs, delta, windows, filters, *, local_thresholds=None,
+                             analysis=None, annualization_mode=None):
         from economics import calculate_economics
         from time_axis import book_date_location
 
@@ -242,6 +262,7 @@ class CalculationSnapshot:
             vna_data=chart.degradation_values, delta_table=delta, vna_windows=windows, filters=filters,
             local_thresholds=self.local_economics_thresholds if local_thresholds is None else local_thresholds,
             analysis=self.analysis_selection if analysis is None else analysis,
+            annualization_mode=self.annualization_mode if annualization_mode is None else annualization_mode,
             date_location=book_date_location(self.input_files[0] if self.input_files else None,
                                              self.regression_date_column),
         )

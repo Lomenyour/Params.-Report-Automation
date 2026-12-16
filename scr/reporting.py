@@ -18,11 +18,14 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from docx.oxml.ns import qn
 from docxtpl import DocxTemplate
 from jinja2 import Environment, StrictUndefined
 from project_paths import OUTPUT_DIR
 from data_loader import RECORD_HOURS
-from economics import POWER_UPPER, VNA_UPPER, format_economics_interval
+from economics import (
+    ANNUALIZE_OPERATING, ANNUALIZE_QUALIFIED, POWER_UPPER, VNA_UPPER, format_economics_interval,
+)
 from periods import period_bounds, select_period_data
 from vna_units import vna_unit
 
@@ -408,10 +411,16 @@ def _economics_context(economics_result, nominal_power=None):
         f'{format_economics_interval("ВНА", row.get(vna_lower_key), row.get(vna_upper_key), unit)}.'
         for row in period_rows)
     annual_hours = economics_result.get('annualization_hours') or {}
-    method_note = ('Годовые значения рассчитаны по учтённым часам соответствующего режима.' if annual_hours else
-                   'В сохранённом расчёте нет сведений о местных порогах и учтённых часах; требуется перерасчёт.')
+    annualization_mode = economics_result.get('annualization_mode', ANNUALIZE_QUALIFIED)
+    if not annual_hours:
+        method_note = 'Для местных порогов и годовых часов требуется перерасчёт сохранённых данных.'
+    elif annualization_mode == ANNUALIZE_OPERATING:
+        method_note = 'Годовые значения рассчитаны по общей наработке ГТУ за принятые периоды.'
+    else:
+        method_note = 'Годовые значения рассчитаны по учтённым часам соответствующего вида потерь.'
     return {
         'method': economics_result.get('method', 'legacy'),
+        'annualization_mode': annualization_mode,
         'periods': economic_periods,
         'thresholds_description': thresholds_description,
         'method_note': ' '.join(filter(None, (method_note, economics_result.get('fuel_analysis_note')))),
@@ -691,6 +700,16 @@ def generate_report(
     economic.setdefault('thresholds_description', '')
     economic.setdefault('method_note', 'Для местных порогов и годовых часов требуется перерасчёт сохранённых данных.')
     economic.setdefault('annualization_hours', {'underproduction': '—', 'fuel': '—'})
+    if economic.get('annualization_mode') == ANNUALIZE_OPERATING:
+        labels = {
+            'Учтённая наработка для расчёта недовыработки по местным порогам, ч':
+                'Наработка для приведения недовыработки к году',
+            'Учтённая наработка для расчёта перерасхода по местным порогам, ч':
+                'Наработка для приведения перерасхода к году',
+        }
+        for text in document.get_docx().element.body.iter(qn('w:t')):
+            if text.text in labels:
+                text.text = labels[text.text]
     context["station"] = _station_context(context.get("station"))
     context.setdefault("turbine", {"name": "", "number": "", "model": ""})
     # Дата относится к моменту формирования Word, а не к запуску расчёта.

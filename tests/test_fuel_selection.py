@@ -89,6 +89,36 @@ class FuelSelectionTest(unittest.TestCase):
             results, _ = calculate_rh_windows(interrupted, selection=self.selection)
         self.assertFalse(results)
 
+    def test_rh_finds_last_complete_window_before_an_invalid_fuel_tail(self):
+        dates = pd.date_range('2026-03-01', '2026-03-30 23:30', freq='30min')
+        power = 130 + np.sin(np.arange(len(dates)))
+        healthy = (dates.minute == 0) & dates.day.isin([1, 3, 17])
+        fuel = np.where(healthy, 280 * power + 500, .013)
+        values = pd.DataFrame({'period': 1, 'date': dates, 'power_n': power, 'power': power,
+                               'fuel_flow': fuel, 'fuel': fuel})
+        selection = AnalysisSelection.from_fields({'rh_start': '2026-03-02',
+                                                   'minimum': '1000', 'hourly': True})
+
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            results, _ = calculate_rh_windows(values, selection=selection)
+
+        self.assertIn('Зоны РХ сдвинуты', log.getvalue())
+        self.assertEqual(len(results), 1)
+        result = results[0]
+        self.assertEqual(result['period_date_end'], pd.Timestamp('2026-03-30 23:00'))
+        self.assertEqual(result['shifted_zones'], (pd.Timestamp('2026-03-03'), pd.Timestamp('2026-03-17 23:00')))
+        plot, = prepare_rh_plots(values, results)
+        for day, points in ((3, plot.start), (17, plot.end)):
+            self.assertEqual(len(points), 24)
+            self.assertTrue(points.date.dt.day.eq(day).all())
+            self.assertTrue(points.date.dt.minute.eq(0).all())
+            self.assertTrue(points.fuel.ge(1000).all())
+
+        missing_hour = values.loc[values.date.ne(pd.Timestamp('2026-03-17 12:00'))]
+        with contextlib.redirect_stdout(io.StringIO()):
+            interrupted, _ = calculate_rh_windows(missing_hour, selection=selection)
+        self.assertFalse(interrupted)
+
 
 if __name__ == '__main__':
     unittest.main()

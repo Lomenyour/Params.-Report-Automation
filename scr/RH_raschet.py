@@ -293,6 +293,29 @@ def make_windows(period_df, zone_type, period_number, zone_size, *, hourly=False
     return pd.DataFrame(windows)
 
 
+def _usable_rh_span(period_df, window_size, *, hourly):
+    """Ищет границы двух крайних полных непересекающихся окон."""
+    values = period_df[["power", "fuel"]].apply(pd.to_numeric, errors="coerce")
+    usable = np.isfinite(values.to_numpy(dtype=float, na_value=np.nan)).all(axis=1)
+    complete = np.lib.stride_tricks.sliding_window_view(usable, window_size).all(axis=1)
+    if hourly:
+        consecutive = period_df["date"].diff().iloc[1:].eq(pd.Timedelta(hours=1)).to_numpy()
+        complete &= np.lib.stride_tricks.sliding_window_view(consecutive, window_size - 1).all(axis=1)
+    starts = np.flatnonzero(complete)
+
+    def fitted_starts(indices):
+        for start in indices:
+            if calculate_window(period_df.iloc[start:start + window_size], window_size) is not None:
+                yield start
+
+    first = next(fitted_starts(starts), None)
+    if first is not None:
+        last = next(fitted_starts(starts[starts >= first + window_size][::-1]), None)
+        if last is not None:
+            return period_df.iloc[first:last + window_size]
+    return None
+
+
 # ============================================================
 # ПОИСК ПАР
 # ============================================================
@@ -1101,58 +1124,50 @@ def build_boundary_delta_table(df, periods_df, vna_data=None, *, vna_windows=Non
 
 
 def build_weighted_delta_summary(table):
-    """Считает средневзвешенные дельты и итоговый процент деградации."""
+    """Взвешивает каждый показатель по периодам с доступной для него дельтой."""
 
     if table is None or table.empty:
         return None
 
-    required_columns = {
-        "Период",
-        "Часы начала",
-        "Часы конца",
-        "ΔNприв",
-        "Δbприв",
-    }
+    required_columns = {"Период", "Часы начала", "Часы конца"}
     if not required_columns.issubset(table.columns):
         return None
 
     duration = pd.to_numeric(table["Часы конца"], errors="coerce") - pd.to_numeric(
         table["Часы начала"], errors="coerce"
     )
-    valid = (
-        np.isfinite(duration)
-        & (duration > 0)
-        & np.isfinite(pd.to_numeric(table["ΔNприв"], errors="coerce"))
-        & np.isfinite(pd.to_numeric(table["Δbприв"], errors="coerce"))
-    )
-    if not valid.any():
-        return None
-
-    weights = duration[valid]
-    total_hours = float(weights.sum())
-    delta_n = pd.to_numeric(table.loc[valid, "ΔNприв"], errors="coerce")
-    delta_b = pd.to_numeric(table.loc[valid, "Δbприв"], errors="coerce")
-    delta_eta = pd.to_numeric(table.loc[valid, "Δη, п.п."], errors="coerce")
-    # В сводке учитываем только ухудшение: потерю мощности и рост расхода.
-    # Отсечка идемпотентна для новой таблицы и поддерживает прежние таблицы
-    # с исходными знаковыми дельтами в основных колонках.
-    weighted_n = float((weights * (-delta_n).clip(lower=0)).sum() / total_hours)
-    weighted_b = float((weights * delta_b.clip(lower=0)).sum() / total_hours)
-    weighted_eta = float((weights * delta_eta).sum() / total_hours)
-
+    valid_duration = np.isfinite(duration) & (duration > 0)
+    period_ids = pd.to_numeric(table["Период"], errors="coerce")
     start_values = table.attrs.get("period_start_values", {})
-    first_period = int(table.loc[valid, "Период"].min())
-    first_start = start_values.get(first_period, {})
+    contributing = pd.Series(False, index=table.index)
+    summary = {}
+    for metric, column, start_key, direction in (
+        ("n", "ΔNприв", "N", -1),
+        ("b", "Δbприв", "b", 1),
+        ("eta", "Δη, п.п.", "eta", None),
+    ):
+        value_key, percent_key = f"delta_{metric}", f"delta_{metric}_percent"
+        summary[value_key] = summary[percent_key] = np.nan
+        if column not in table:
+            continue
+        delta = pd.to_numeric(table[column], errors="coerce")
+        valid = valid_duration & np.isfinite(delta)
+        if not valid.any():
+            continue
+        contributing |= valid
+        weights = duration[valid]
+        changes = delta[valid]
+        if direction is not None:
+            changes = (direction * changes).clip(lower=0)
+        weighted = float(np.average(changes, weights=weights))
+        first_start = start_values.get(period_ids[valid].min(), {})
+        summary[value_key] = weighted
+        summary[percent_key] = _relative_delta(weighted, first_start.get(start_key))
 
-    return {
-        "hours": total_hours,
-        "delta_n": weighted_n,
-        "delta_b": weighted_b,
-        "delta_n_percent": _relative_delta(weighted_n, first_start.get("N")),
-        "delta_b_percent": _relative_delta(weighted_b, first_start.get("b")),
-        "delta_eta": weighted_eta,
-        "delta_eta_percent": _relative_delta(weighted_eta, first_start.get("eta")),
-    }
+    if not contributing.any():
+        return None
+    summary["hours"] = float(duration[contributing].sum())
+    return summary
 
 
 def print_boundary_delta_table(df, periods_df, vna_data=None):
@@ -1176,13 +1191,14 @@ def print_boundary_delta_table(df, periods_df, vna_data=None):
     if summary is None:
         print("Средневзвешенное: нет достаточных данных.")
     else:
-        print(
-            "Средневзвешенная деградация: "
-            f"снижение Nприв = {summary['delta_n']:.3f} "
-            f"({summary['delta_n_percent']:.3f} %), "
-            f"рост bприв = {summary['delta_b']:.3f} "
-            f"({summary['delta_b_percent']:.3f} %)"
-        )
+        metrics = []
+        for key, label in (("n", "снижение Nприв"), ("b", "рост bприв")):
+            value, percent = summary[f"delta_{key}"], summary[f"delta_{key}_percent"]
+            text = f"{value:.3f}" if np.isfinite(value) else "—"
+            if np.isfinite(percent):
+                text += f" ({percent:.3f} %)"
+            metrics.append(f"{label} = {text}")
+        print("Средневзвешенная деградация: " + ", ".join(metrics))
     return table
 
 
@@ -1307,9 +1323,10 @@ def calculate_rh_windows(df, *, selection=None):
     """Fit RH windows inside the accepted periods using usable power values."""
     all_windows = []
     results = []
+    selected_scope = selection is not None and selection.active
     hourly = bool(selection and selection.hourly)
     window_size = WINDOW_SIZE // 2 if hourly else WINDOW_SIZE
-    if selection is not None and (selection.rh_dates.active or selection.fuel.active or hourly):
+    if selected_scope:
         df = df.loc[selection.rh_dates.select(df["date"]) & selection.fuel.dates.select(df["date"])].copy()
         if hourly:
             df = df.loc[hourly_rows(df["date"])]
@@ -1346,12 +1363,26 @@ def calculate_rh_windows(df, *, selection=None):
 
         start_windows = make_windows(period_df, "START", period_number, zone_size, hourly=hourly)
         end_windows = make_windows(period_df, "END", period_number, zone_size, hourly=hourly)
+        shifted_zones = None
+        if selected_scope and (start_windows.empty or end_windows.empty):
+            usable_span = _usable_rh_span(period_df, window_size, hourly=hourly)
+            if usable_span is not None:
+                period_df = usable_span
+                zone_size = compute_zone_size(len(period_df), window_size)
+                zone_days = zone_size / window_size
+                start_windows = make_windows(period_df, "START", period_number, zone_size, hourly=hourly)
+                end_windows = make_windows(period_df, "END", period_number, zone_size, hourly=hourly)
+                shifted_zones = period_df["date"].iloc[0], period_df["date"].iloc[-1]
+                print(f"  Зоны РХ сдвинуты к полным окнам после отбора: "
+                      f"{shifted_zones[0]:%d-%m-%Y %H:%M} → {shifted_zones[1]:%d-%m-%Y %H:%M}, "
+                      f"по {zone_size} записей.")
 
         print(f"  START окон: {len(start_windows)}")
         print(f"  END окон:   {len(end_windows)}")
 
         if start_windows.empty or end_windows.empty:
-            print("  Недостаточно корректных окон")
+            print(f"  Недостаточно корректных окон РХ по {window_size} записей "
+                  "в выбранном режиме и датах.")
             continue
 
         all_windows.append(start_windows)
@@ -1397,6 +1428,7 @@ def calculate_rh_windows(df, *, selection=None):
                 "zone_size": zone_size,
                 "zone_days": zone_days,
                 **({"hourly": True} if hourly else {}),
+                **({"shifted_zones": shifted_zones} if shifted_zones is not None else {}),
 
                 "start_window_id": row.start_id,
                 "start_window_begin": row.start_begin,

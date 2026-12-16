@@ -911,6 +911,22 @@ class DesktopController(QObject):
         payload = {"type": "figure", "src": "data:image/png;base64," + base64.b64encode(data.getvalue()).decode("ascii")}
         if key == "pressure":
             payload["probe"] = pressure_probe_payload(figure)
+        elif key == "vna":
+            # Позиции столбцов в итоговом PNG, отсчёт по Y от верхнего края.
+            image_coordinates = figure.transFigure.inverted()
+            bins = []
+            for artist, unit, total, histogram in getattr(figure, "_vna_histograms", ()):
+                image = artist.get_window_extent().transformed(image_coordinates)
+                for bounds, lower, upper, count in histogram:
+                    bins.append({
+                        "bounds": [image.x0 + bounds.x0 * image.width,
+                                   1 - image.y0 - bounds.y1 * image.height,
+                                   image.x0 + bounds.x1 * image.width,
+                                   1 - image.y0 - bounds.y0 * image.height],
+                        "lower": lower, "upper": upper, "unit": unit,
+                        "count": count, "share": 100 * count / total,
+                    })
+            payload["vnaBins"] = bins
         self.set_view(key, payload)
 
     def _show_rh(self, _figure=None, *, retain_selection=False):
@@ -924,10 +940,17 @@ class DesktopController(QObject):
                              "retain_selection": retain_selection})
         if retain_selection:
             return
+        shifted_zones = {row["period"]: row["shifted_zones"] for row in chart.rh_results or ()
+                         if "shifted_zones" in row}
         for period in periods:
+            number = period["period"]
+            if number in shifted_zones:
+                start, end = shifted_zones[number]
+                self._append_log(f"РХ · период {number} · зоны поиска сдвинуты к полным окнам "
+                                 f"после отбора ({start:%d.%m.%Y %H:%M} – {end:%d.%m.%Y %H:%M}).\n")
             mapping = ", ".join(f"№{item['number']} (исходный ранг №{item['rank']})"
                                 for item in period["variants"])
-            self._append_log(f"РХ · период {period['period']} · варианты {mapping}.\n")
+            self._append_log(f"РХ · период {number} · варианты {mapping}.\n")
 
     def _set_rh_display(self, payload):
         view = self.views.get("rh")

@@ -470,13 +470,14 @@ def analyze_period(df, period_number, show_plot=True):
     )
 
     figure = plt.figure(figsize=(14, 7))
-    plt.bar(
+    bars = plt.bar(
         distribution["vna_from"],
         distribution["count"],
         width=1,
         align="edge",
         edgecolor="black",
     )
+    figure._vna_histogram = (period_number, unit, int(distribution["count"].sum()), bars.patches)
     plt.xlabel(f"VNA, {unit}")
     plt.ylabel("Количество измерений")
     plt.title("Распределение времени работы ГТУ по положению VNA")

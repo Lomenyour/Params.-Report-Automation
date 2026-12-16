@@ -74,6 +74,39 @@
     }
   }
 
+  function initializeVnaHistogramHover(viewport, stage, image, bins) {
+    const tip = element('div', 'gtu-vna-bin-tooltip');
+    const interval = element('strong');
+    const details = element('span');
+    const share = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 2, style: 'percent'});
+    tip.setAttribute('role', 'tooltip');
+    tip.hidden = true;
+    tip.append(interval, details);
+    stage.append(tip);
+
+    const hide = () => { tip.hidden = true; };
+    image.addEventListener('pointermove', event => {
+      const bounds = image.getBoundingClientRect();
+      const x = (event.clientX - bounds.left) / bounds.width;
+      const y = (event.clientY - bounds.top) / bounds.height;
+      const bin = bins.find(({bounds: [left, top, right, bottom]}) =>
+        left <= x && x < right && top <= y && y <= bottom);
+      if (!bin) { hide(); return; }
+      interval.textContent = `ВНА ${bin.lower}–${bin.upper} ${bin.unit}`;
+      details.textContent = `${bin.count.toLocaleString('ru-RU')} изм. · ${share.format(bin.share / 100)} измерений периода`;
+      tip.hidden = false;
+      const view = viewport.getBoundingClientRect();
+      const left = Math.max(view.left, Math.min(event.clientX + 12, view.right - tip.offsetWidth - 8));
+      const top = event.clientY + 12 + tip.offsetHeight > view.bottom
+        ? Math.max(view.top, event.clientY - tip.offsetHeight - 8) : event.clientY + 12;
+      tip.style.left = `${left - bounds.left}px`;
+      tip.style.top = `${top - bounds.top}px`;
+    });
+    image.addEventListener('pointerleave', hide);
+    viewport.addEventListener('scroll', hide, {passive: true});
+    viewport.addEventListener('wheel', hide, {passive: true});
+  }
+
   function initializePressureProbe(stage, readoutHost, probe) {
     if (!probe?.points?.length) return;
     const points = probe.points;
@@ -501,6 +534,7 @@
       image.alt = titles[selected]; image.draggable = false;
       stage.append(image); viewport.append(stage);
       if (hasProbe) initializePressureProbe(stage, title, data.probe);
+      if (data.vnaBins?.length) initializeVnaHistogramHover(viewport, stage, image, data.vnaBins);
       const key = selected;
       zoom[key] = zoom[key] || 1;
       function resize() { stage.style.width = `${viewport.clientWidth * zoom[key]}px`; label.textContent = `${Math.round(zoom[key] * 100)} %`; }

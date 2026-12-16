@@ -39,6 +39,33 @@ class DegradationSummaryChartTest(unittest.TestCase):
         self.assertAlmostEqual(summary["delta_b_percent"], 110.0 / 60.0 / 2.0)
         pd.testing.assert_frame_equal(table, original)
 
+    def test_weighted_summary_uses_separate_periods_and_start_values(self):
+        table = pd.DataFrame({
+            "Период": [1, 2, 3, 4, 5],
+            "Часы начала": [0., 20., 50., 100., 150.],
+            "Часы конца": [10., 40., 80., 100., float("inf")],
+            "ΔNприв": [None, -4., 1., -500., -500.],
+            "Δbприв": [6., None, 0., 500., 500.],
+            "Δη, п.п.": [None, None, -.75, -10., -10.],
+        })
+        table.attrs["period_start_values"] = {
+            1: {"N": 100., "b": 300.}, 2: {"N": 160.}, 3: {"eta": 30.},
+        }
+
+        summary = build_weighted_delta_summary(table)
+
+        self.assertAlmostEqual(summary["delta_n"], 80. / 50.)
+        self.assertAlmostEqual(summary["delta_n_percent"], 1.)
+        self.assertAlmostEqual(summary["delta_b"], 60. / 40.)
+        self.assertAlmostEqual(summary["delta_b_percent"], .5)
+        self.assertAlmostEqual(summary["delta_eta"], -.75)
+        self.assertAlmostEqual(summary["delta_eta_percent"], -2.5)
+
+        only_power = build_weighted_delta_summary(table.drop(columns=["Δbприв", "Δη, п.п."]))
+        self.assertEqual(only_power["delta_n"], summary["delta_n"])
+        self.assertTrue(pd.isna(only_power["delta_b"]))
+        self.assertTrue(pd.isna(only_power["delta_eta"]))
+
     def test_chart_uses_each_periods_own_vna_interval(self):
         records = []
         for period, base, interval in (

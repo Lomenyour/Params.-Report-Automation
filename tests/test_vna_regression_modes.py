@@ -74,6 +74,17 @@ def fixture(assembled=False, spikes=False):
 
 
 class VNARegressionModesTest(unittest.TestCase):
+    def test_word_ranges_follow_each_accepted_degradation_window(self):
+        snapshot = fixture()
+        ranges = [period['deltas']['vna_filter'] for period in snapshot.report_data['periods']]
+        self.assertEqual(ranges, ['63 % – 64 %', '98 % – 99 %'])
+        revised = snapshot.with_vna_regressions({
+            1: VNARegressionChoice('range', 63.001, 64.001),
+            3: VNARegressionChoice('above', 98.),
+        })
+        ranges = [period['deltas']['vna_filter'] for period in revised.report_data['periods']]
+        self.assertEqual(ranges, ['63,001 % – 64,001 %', 'ВНА > 98 %'])
+
     def test_manual_local_thresholds_refresh_both_exports_and_survive_other_updates(self):
         for assembled in (False, True):
             with self.subTest(assembled=assembled):

@@ -74,6 +74,32 @@ class PressureDeltaReportingTest(unittest.TestCase):
             output=generate_report(report,template,folder/'legacy.docx')
             self.assertEqual(Document(output).paragraphs[0].text,'— | — | —')
 
+    def test_narrative_uses_the_separate_pair_and_keeps_boundary_gaps(self):
+        self.values['fso'] = [7.26, 9.34]
+        self.values.loc[1, 'fto'] = float('nan')
+        report = self.report(build_boundary_table(self.values, self.periods))
+        self.assertEqual(report['kvou_channels'], 'ВЛО, ФГО, ФСО, ФТО')
+        narrative = report['periods'][0]['kvou']
+        self.assertIn('на ФТО — 10 Па', narrative['start'])
+        self.assertIn('на ФГО — 203,2 Па (изменение -2 Па)', narrative['end'])
+        self.assertIn('на ФСО — 9,3 Па (изменение +2,1 Па)', narrative['end'])
+        self.assertIn('отсутствуют данные по ФТО', narrative['end'])
+        self.assertNotIn('ФГО+ФТО', narrative['end'])
+
+    def test_narrative_uses_the_combined_measurement_without_a_separate_pair(self):
+        self.values = self.values.drop(columns=['fgo', 'fto'])
+        report = self.report(build_boundary_table(self.values, self.periods))
+        self.assertEqual(report['kvou_channels'], 'ВЛО, ФГО+ФТО')
+        self.assertIn('на ФГО+ФТО — 213,2 Па (изменение -2 Па)', report['periods'][0]['kvou']['end'])
+
+    def test_calendar_day_and_month_keep_the_table_order_in_word(self):
+        self.values.loc[1, 'date'] = pd.Timestamp('2026-10-01 00:30')
+        self.periods.loc[0, 'date_end'] = self.values.loc[1, 'date']
+        report = self.report(build_boundary_table(self.values, self.periods))
+        boundary_end = report['periods'][0]['boundary']['end']
+        self.assertEqual(boundary_end['date'], '01-10-2026 00:30')
+        self.assertEqual(boundary_end['date_short'], '01.10.2026')
+
     def test_word_tags_render_and_old_contexts_remain_compatible(self):
         report = self.report(build_boundary_table(self.values, self.periods))
         with tempfile.TemporaryDirectory() as folder:
